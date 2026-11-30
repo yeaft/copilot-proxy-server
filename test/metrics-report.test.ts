@@ -73,6 +73,42 @@ test("buckets requests and keeps token coverage, latency and results per window"
   assert.equal(data.models.length, 1);
 });
 
+test("cost totals use per-request model rates across outcomes, models and time buckets", () => {
+  const usage = { input: 1_000_000, output: 100_000, input_cache_read: 600_000, input_cache_write: 200_000 };
+  const result = report({ from: 0, to: 30, step: 10 }, [
+    sample(1, "gpt-6.2-sol", { ...usage, reasoning: 40_000, endpoint: "responses" }),
+    sample(11, "gemini-4-neon", { ...usage, outcome: "incomplete", endpoint: "gemini" }),
+    sample(12, "other", usage),
+    sample(13, "gpt-6.2-sol", { ...usage, input: 10 }),
+    sample(14, "gpt-6.2-sol", { status: 504, outcome: "timeout" }),
+  ]);
+  assert.deepEqual(result.summary.cost, {
+    credits: 415,
+    usd: 4.15,
+    components_usd: { uncached_input: 1, output: 2.5, cache_read: 0.15, cache_write: 0.5 },
+    priced_requests: 2, missing_usage_requests: 1, unpriced_requests: 1, invalid_usage_requests: 1,
+  });
+  assert.deepEqual(result.models.map(({ model, cost }) => [model, cost.usd]), [
+    ["gpt-6.2-sol", 1.96], ["gemini-4-neon", 2.19], ["other", null],
+  ]);
+  assert.deepEqual(result.trend.map(({ cost }) => [cost.usd, cost.priced_requests]), [
+    [1.96, 1], [2.19, 1], [null, 0],
+  ]);
+});
+
+test("all-zero placeholders remain unknown, but measured zero-rate usage costs zero", () => {
+  const zeroUsage = { input: 0, output: 0, input_cache_read: 0, input_cache_write: 0 };
+  const result = report({ from: 0, to: 30, step: 10 }, [
+    sample(1, "gpt-6.2-sol", zeroUsage),
+    sample(11, "gpt-6.2-sol", { ...zeroUsage, reasoning: 0, status: 499, outcome: "cancelled" }),
+    sample(12, "gpt-6.2-sol", { ...zeroUsage, reasoning: 0 }),
+    sample(21, "gemini-4-neon", { ...zeroUsage, input: 100, input_cache_write: 100, reasoning: 0 }),
+  ]);
+  assert.deepEqual(result.trend.map(({ cost }) => cost.usd), [null, null, 0]);
+  assert.equal(result.summary.cost.missing_usage_requests, 3);
+  assert.equal(result.summary.cost.priced_requests, 1);
+});
+
 test("averages preserve fractional values; percentiles use nearest rank", () => {
   const data = report({ from: 0, to: 10, step: 10 }, [
     sample(1, "a", { duration_ms: 2 }),
@@ -244,14 +280,19 @@ test("labels results by outcome and status", () => {
 });
 
 test("reports only the newest ROW_LIMIT requests and flags truncation", () => {
-  const samples = Array.from({ length: ROW_LIMIT + 1 }, () => sample(5, "a"));
+  const model = "gpt-6.2-sol";
+  const usage = { input: 100, output: 0, input_cache_read: 0, input_cache_write: 0 };
+  const samples = Array.from({ length: ROW_LIMIT }, () => sample(5, model, usage));
+  samples.push(sample(4, model, { ...usage, input: 1_000_000 }));
   const data = buildMetricsReport(
     { from: 0, to: 10, step: 10 },
-    { samples, availableModels: ["a"], modelListTruncated: false, droppedSinceStart: 3 }
+    { samples, availableModels: [model], modelListTruncated: false, droppedSinceStart: 3 }
   );
   assert.equal(data.truncated, true);
   assert.equal(data.summary.requests, ROW_LIMIT);
+  assert.equal(data.summary.cost.priced_requests, ROW_LIMIT);
+  assert.equal(data.summary.cost.usd, 20);
   assert.equal(data.dropped_since_start, 3);
-  assert.deepEqual(data.available_models, ["a"]);
+  assert.deepEqual(data.available_models, [model]);
   assert.equal(report({ from: 0, to: 10, step: 10 }, [sample(5, "a")]).truncated, false);
 });

@@ -95,7 +95,7 @@ test("the metrics API validates its window and returns the llm-proxy report shap
   const cookie = await session();
   logUsage({
     ip: "client", model: "gpt-6.1-sol", endpoint: "responses", status: 200, outcome: "ok", stream: true,
-    duration_ms: 1_100, first_token_ms: 100, usage: { input: 1_000, output: 101, cacheRead: 600, cacheWrite: 0, reasoning: 0 },
+    duration_ms: 1_100, first_token_ms: 100, usage: { input: 1_000, output: 101, cacheRead: 600, cacheWrite: 200, reasoning: 0 },
   });
   logUsage({
     ip: "client", model: "gemini-4-carbon", endpoint: "openai", status: 503, outcome: "http_error", stream: false,
@@ -112,6 +112,16 @@ test("the metrics API validates its window and returns the llm-proxy report shap
   assert.equal(report.summary.errors, 1);
   assert.deepEqual(report.summary.output_tps, { count: 1, p50: 100, overall: 100 });
   assert.deepEqual(report.summary.input_cache_rate, { percent: 60, reported: 1 });
+  assert.deepEqual(report.pricing, { credits_per_usd: 100 });
+  const expectedCost = {
+    credits: 0.197,
+    usd: 0.00197,
+    components_usd: { uncached_input: 0.0004, output: 0.00101, cache_read: 0.00006, cache_write: 0.0005 },
+    priced_requests: 1, missing_usage_requests: 1, unpriced_requests: 0, invalid_usage_requests: 0,
+  };
+  assert.deepEqual(report.summary.cost, expectedCost);
+  assert.deepEqual(report.models.find((row: { model: string }) => row.model === "gpt-6.1-sol").cost_rates,
+    { input: 200, output: 1_000, cache_read: 10, cache_write: 250 });
   assert.deepEqual(report.results, [{ name: "http_503", requests: 1 }, { name: "ok", requests: 1 }]);
   assert.deepEqual(report.available_models, ["gemini-4-carbon", "gpt-6.1-sol"]);
   assert.equal(report.trend.length, 48);
@@ -120,6 +130,8 @@ test("the metrics API validates its window and returns the llm-proxy report shap
 
   const filtered = await (await get(`/dashboard/api/metrics?from=${to - 3_600_000}&to=${to}&model=gpt-6.1-sol&step=60000`, cookie)).json();
   assert.deepEqual([filtered.summary.requests, filtered.step, filtered.trend.length], [1, 60_000, 60]);
+  assert.deepEqual(filtered.summary.cost, { ...expectedCost, missing_usage_requests: 0 });
+  assert.deepEqual(filtered.trend.filter((bucket: { requests: number }) => bucket.requests).map((bucket: { cost: unknown }) => bucket.cost), [filtered.summary.cost]);
 
   for (const query of ["from=50&to=20", "from=0&to=60000&step=10", "from=abc&to=1"]) {
     const invalid = await get(`/dashboard/api/metrics?${query}`, cookie);
@@ -145,11 +157,11 @@ test("the dashboard script only references elements that exist in the page", () 
   // Syntax check without executing the browser code.
   assert.doesNotThrow(() => new Script(dashboardAssets.script, { filename: "app.js" }));
   const ids = new Set([...dashboardAssets.html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
-  const referenced = [...dashboardAssets.script.matchAll(/\$\("([^"]+)"\)/g)].map((match) => match[1]);
+  const referenced = [...dashboardAssets.script.matchAll(/(?:\$|\btext)\("([^"]+)"/g)].map((match) => match[1]);
   assert.ok(referenced.length > 40);
   assert.deepEqual(referenced.filter((id) => !ids.has(id)), []);
   // Template references: `${name}-chart`, `-legend`, `-tooltip`, `-empty` for each time chart, and donut parts.
-  for (const name of ["model", "traffic", "token"]) {
+  for (const name of ["cost", "model", "traffic", "token"]) {
     for (const part of ["chart", "legend", "tooltip", "empty"]) assert.ok(ids.has(`${name}-${part}`), `${name}-${part}`);
   }
   for (const part of ["chart", "legend"]) assert.ok(ids.has(`outcomes-${part}`));
