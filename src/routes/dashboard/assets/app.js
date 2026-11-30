@@ -545,8 +545,8 @@ function renderCost() {
 
   const badge = $("cost-coverage-badge");
   if (coverage.state === "full") {
-    badge.textContent = limited ? "Limited range" : "100% priced";
-    badge.className = limited ? "coverage-badge warn" : "coverage-badge good";
+    badge.textContent = limited ? "Limited range" : "All estimated";
+    badge.className = limited ? "coverage-badge warn" : "coverage-badge";
     badge.hidden = false;
   } else if (coverage.state === "partial") {
     badge.textContent = `Partial · ${partialPercent(coverage.pct)}`;
