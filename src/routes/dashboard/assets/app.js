@@ -16,9 +16,18 @@ const OTHER = "#9ca3af";
 const FAIL = "#ef4444";
 const TOKEN_COLORS = { input: "#5b6cff", output: "#a855f7", input_cache_read: "#14b8a6", input_cache_write: "#f59e0b", output_cache_read: "#0ea5e9", output_cache_write: "#f97316" };
 const TOKEN_LABELS = { input: "Input", output: "Output", input_cache_read: "Input cache read", input_cache_write: "Input cache write", output_cache_read: "Output cache read", output_cache_write: "Output cache write" };
+const COST_COMPONENTS = [
+  { key: "uncached_input", label: "Uncached input", color: TOKEN_COLORS.input },
+  { key: "output", label: "Output", color: TOKEN_COLORS.output },
+  { key: "cache_read", label: "Cache read", color: TOKEN_COLORS.input_cache_read },
+  { key: "cache_write", label: "Cache write", color: TOKEN_COLORS.input_cache_write },
+];
 
 const numberFormat = new Intl.NumberFormat();
 const compactFormat = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+const usdFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const creditsSmallFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const creditsLargeFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const stampFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const clockFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const dayHourFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric" });
@@ -30,6 +39,50 @@ const compact = (value) => value == null ? "—" : compactFormat.format(value);
 const percent = (value) => value == null ? "—" : `${value.toFixed(1)}%`;
 const speed = (value) => value == null ? "—" : `${value.toFixed(value < 10 ? 1 : 0)} tok/s`;
 const plural = (value, word) => `${count(value)} ${word}${value === 1 ? "" : "s"}`;
+function usd(value) {
+  if (value == null || !Number.isFinite(value)) return "—";
+  if (value === 0) return "$0.00";
+  const abs = Math.abs(value);
+  if (abs < 0.0001) return value < 0 ? "-<$0.0001" : "<$0.0001";
+  if (abs < 0.01) return `${value < 0 ? "-" : ""}$${abs.toFixed(4)}`;
+  return usdFormat.format(value);
+}
+function axisUsd(value) {
+  if (value === 0) return "$0";
+  if (value < 0.01) return `$${String(Number(value.toFixed(4)))}`;
+  if (value < 1000) return `$${trim(value)}`;
+  return `$${compactFormat.format(value)}`;
+}
+function credits(value, short = false) {
+  if (value == null || !Number.isFinite(value)) return "—";
+  const unit = short ? "cr" : "credits";
+  if (value === 0) return `0 ${unit}`;
+  const abs = Math.abs(value);
+  if (abs < 0.01) return `${value < 0 ? "-" : ""}<0.01 ${unit}`;
+  const formatted = abs < 100 ? creditsSmallFormat.format(value) : creditsLargeFormat.format(value);
+  return `${formatted} ${unit}`;
+}
+function creditsPerUsd(report) {
+  const value = report?.pricing?.credits_per_usd;
+  return Number.isFinite(value) && value > 0 ? value : 100;
+}
+function costCoverage(cost, totalRequests) {
+  if (!cost) return { state: "unavailable", priced: 0, total: totalRequests, pct: null, reasons: [] };
+  if (!(totalRequests > 0)) return { state: "empty", priced: 0, total: 0, pct: null, reasons: [] };
+  const priced = cost.priced_requests ?? 0;
+  const unpriced = cost.unpriced_requests ?? 0;
+  const missing = cost.missing_usage_requests ?? 0;
+  const invalid = cost.invalid_usage_requests ?? 0;
+  const reasons = [];
+  if (unpriced > 0) reasons.push(`${count(unpriced)} unpriced model`);
+  if (missing > 0) reasons.push(`${count(missing)} missing usage`);
+  if (invalid > 0) reasons.push(`${count(invalid)} invalid usage`);
+  const accounted = priced + unpriced + missing + invalid;
+  if (totalRequests > accounted) reasons.push(`${count(totalRequests - accounted)} excluded`);
+  if (priced <= 0 || cost.usd == null) return { state: "unpriced", priced: 0, total: totalRequests, pct: 0, reasons };
+  if (priced < totalRequests) return { state: "partial", priced, total: totalRequests, pct: Math.min(100, priced / totalRequests * 100), reasons };
+  return { state: "full", priced, total: totalRequests, pct: 100, reasons };
+}
 function duration(value) {
   if (value == null) return "—";
   if (value < 999.5) return `${Math.round(value)} ms`;
@@ -287,7 +340,12 @@ function timeChart(name, series, options) {
   root.append(crosshair);
   const describeBucket = (index) => {
     const rows = visible.map((item) => [item, (item.format || options.format)(item.values[index])]);
-    return { rows, label: `${bucketLabel(trend[index])} · ${rows.map(([item, value]) => `${item.tooltipLabel || item.label}: ${value}`).join(" · ")}` };
+    const extra = options.bucketNote ? options.bucketNote(trend[index], index) : "";
+    return {
+      rows,
+      extra,
+      label: `${bucketLabel(trend[index])} · ${rows.map(([item, value]) => `${item.tooltipLabel || item.label}: ${value}`).join(" · ")}${extra ? ` · ${extra}` : ""}`,
+    };
   };
   const show = (index) => {
     const bucket = trend[index];
@@ -297,18 +355,22 @@ function timeChart(name, series, options) {
     crosshair.classList.add("on");
     tip.replaceChildren();
     add(tip, "div", bucketLabel(bucket), "tooltip-title");
-    for (const [item, value] of describeBucket(index).rows) {
+    const desc = describeBucket(index);
+    for (const [item, value] of desc.rows) {
       const row = tint(add(tip, "div", "", "tooltip-row"), item.color);
       add(row, "span", "", "dot");
       add(row, "span", item.tooltipLabel || item.label, "label");
       add(row, "b", value);
     }
     if (options.total && bars.length > 1) {
+      const hasBarValue = bars.some((item) => item.values[index] != null);
+      const totalValue = options.totalValue ? options.totalValue(bucket, index) : (hasBarValue ? stacks[index] : null);
       const row = add(tip, "div", "", "tooltip-row total");
       add(row, "span", "");
       add(row, "span", "Total", "label");
-      add(row, "b", options.format(stacks[index]));
+      add(row, "b", options.format(totalValue));
     }
+    if (desc.extra) add(tip, "div", desc.extra, "tooltip-note");
     tip.hidden = false;
     const flip = cx > width * 0.6;
     tip.classList.toggle("flip", flip);
@@ -460,6 +522,107 @@ function renderKpis() {
   text("tokens-total", compact(tokens(summary.usage)));
   text("tokens-detail", `${compact(summary.usage.input.tokens)} in · ${compact(summary.usage.output.tokens)} out`);
   spark("spark-tokens", trend.map((bucket) => tokens(bucket.usage)), "bar");
+}
+
+function renderCost() {
+  const summary = data.summary;
+  const cost = summary.cost ?? null;
+  const rate = creditsPerUsd(data);
+  const coverage = costCoverage(cost, summary.requests);
+  const hasUsd = cost != null && cost.usd != null;
+
+  text("cost-rate-badge", `${count(rate)} credits = $1 USD`);
+  text("cost-disclaimer", `Current configured model rates are applied to historical requests in this range (${count(rate)} credits = $1 USD). Estimates are informational and not billing invoices.`);
+
+  const usdNode = $("cost-usd");
+  usdNode.textContent = usd(cost?.usd);
+  usdNode.classList.toggle("muted", !hasUsd);
+  text("cost-credits", hasUsd ? credits(cost.credits) : coverage.state === "unpriced" ? "Unpriced" : coverage.state === "unavailable" ? "Unavailable" : "—");
+
+  const badge = $("cost-coverage-badge");
+  if (coverage.state === "full") {
+    badge.textContent = "100% priced";
+    badge.className = "coverage-badge good";
+    badge.hidden = false;
+  } else if (coverage.state === "partial") {
+    badge.textContent = `Partial · ${percent(coverage.pct)}`;
+    badge.className = "coverage-badge warn";
+    badge.hidden = false;
+  } else if (coverage.state === "unpriced") {
+    badge.textContent = "Unpriced";
+    badge.className = "coverage-badge warn";
+    badge.hidden = false;
+  } else {
+    badge.hidden = true;
+  }
+
+  const barNode = $("cost-coverage-bar");
+  barNode.style.width = `${coverage.pct ?? 0}%`;
+  barNode.className = coverage.state === "partial" ? "warn" : "";
+
+  if (coverage.state === "unavailable") text("cost-coverage-detail", "Cost data is not included in this report.");
+  else if (coverage.state === "empty") text("cost-coverage-detail", "No requests in this range.");
+  else if (coverage.state === "unpriced") text("cost-coverage-detail", `Priced 0 / ${count(summary.requests)} requests — total cost is unknown, not $0.00.`);
+  else if (coverage.state === "partial") text("cost-coverage-detail", `Priced ${count(coverage.priced)} / ${count(summary.requests)} requests (${percent(coverage.pct)}). Shown total covers priced requests only.`);
+  else text("cost-coverage-detail", `Priced ${count(coverage.priced)} / ${count(summary.requests)} requests (100%).`);
+
+  const exclusion = $("cost-exclusion-detail");
+  exclusion.hidden = !coverage.reasons.length;
+  exclusion.textContent = coverage.reasons.length ? `Excluded: ${coverage.reasons.join(" · ")}.` : "";
+
+  const components = cost?.components_usd ?? null;
+  const compTotal = components ? COST_COMPONENTS.reduce((sum, item) => sum + Math.max(0, components[item.key] ?? 0), 0) : 0;
+  text("cost-components-note", coverage.state === "partial" ? "Priced requests only" : hasUsd ? "USD · share" : "");
+
+  const mixBar = $("cost-mix-bar");
+  mixBar.replaceChildren();
+  const mixParts = [];
+  const list = $("cost-components");
+  list.replaceChildren();
+  for (const item of COST_COMPONENTS) {
+    const val = components ? components[item.key] : null;
+    const share = val == null ? null : compTotal > 0 ? val / compTotal * 100 : (val === 0 ? 0 : null);
+    if (val > 0 && compTotal > 0) {
+      const seg = tint(add(mixBar, "span", ""), item.color);
+      seg.style.width = `${val / compTotal * 100}%`;
+    }
+    mixParts.push(`${item.label}: ${usd(val)}`);
+    const row = tint(add(list, "li", ""), item.color);
+    add(row, "span", "", "dot");
+    add(row, "span", item.label, "name");
+    add(row, "span", usd(val), val == null ? "value muted" : "value");
+    add(row, "span", share == null ? "—" : percent(share), "share");
+  }
+  mixBar.setAttribute("aria-label", `Cost breakdown: ${mixParts.join(", ")}`);
+
+  const hasTrendCost = data.trend.some((bucket) => bucket.cost?.usd != null);
+  text("cost-chart-note", coverage.state === "partial"
+    ? "Stacked by pricing component per bucket (USD). Reflects priced requests only."
+    : "Stacked by pricing component per bucket (USD).");
+  const series = COST_COMPONENTS.map((item) => ({
+    key: `cost-${item.key}`,
+    label: item.label,
+    color: item.color,
+    values: data.trend.map((bucket) => bucket.cost?.components_usd?.[item.key] ?? null),
+    type: "bar",
+  }));
+  timeChart("cost", series, {
+    format: usd,
+    axis: axisUsd,
+    total: true,
+    totalValue: (bucket) => bucket.cost?.usd ?? null,
+    bucketNote: (bucket) => {
+      if (!bucket.requests) return "No requests";
+      if (!bucket.cost) return "Cost data unavailable";
+      const cov = costCoverage(bucket.cost, bucket.requests);
+      if (cov.state === "unpriced") return `Unpriced (${plural(bucket.requests, "request")})`;
+      if (cov.state === "partial") return `${credits(bucket.cost.credits)} · Partial: ${count(cov.priced)} / ${count(bucket.requests)} priced`;
+      return `${credits(bucket.cost.credits)} · ${count(cov.priced)} / ${count(bucket.requests)} priced`;
+    },
+    empty: !hasTrendCost,
+    emptyText: coverage.state === "unavailable" ? "Cost data is not included in this report."
+      : summary.requests ? "No priced requests in this range." : "No requests in this range.",
+  });
 }
 
 function measure(entry, metric) {
@@ -683,6 +846,7 @@ function renderTokens() {
 const COLUMNS = [
   { key: "model", label: "Model", value: (entry) => entry.model },
   { key: "requests", label: "Requests", value: (entry) => entry.requests, format: count },
+  { key: "cost", label: "Est. cost", value: (entry) => entry.cost?.usd ?? null, format: usd },
   { key: "success", label: "Success", value: successRate, format: percent },
   { key: "latency_avg", ascending: true, label: "Latency avg", value: (entry) => entry.completed_latency_ms.avg, format: duration },
   { key: "latency_p50", ascending: true, label: "Latency P50", value: (entry) => entry.completed_latency_ms.p50, format: duration },
@@ -711,6 +875,31 @@ function renderTableHead() {
     });
   }
 }
+function modelCostTitle(entry) {
+  const cost = entry.cost;
+  const coverage = costCoverage(cost, entry.requests);
+  const parts = [];
+  if (coverage.state === "unavailable") {
+    parts.push("Cost data unavailable");
+  } else if (coverage.state === "unpriced") {
+    parts.push(`Unpriced (0 / ${count(entry.requests)} requests)`);
+    if (coverage.reasons.length) parts.push(`Excluded: ${coverage.reasons.join(", ")}`);
+  } else if (cost && cost.usd != null) {
+    parts.push(`${usd(cost.usd)} (${credits(cost.credits)})`);
+    parts.push(coverage.state === "partial"
+      ? `Partial: ${count(coverage.priced)} / ${count(entry.requests)} requests priced (${percent(coverage.pct)})`
+      : `Priced ${count(coverage.priced)} / ${count(entry.requests)} requests`);
+    if (coverage.reasons.length) parts.push(`Excluded: ${coverage.reasons.join(", ")}`);
+    if (cost.components_usd) {
+      parts.push(COST_COMPONENTS.map((item) => `${item.label} ${usd(cost.components_usd[item.key])}`).join(", "));
+    }
+  }
+  const rates = entry.cost_rates;
+  if (rates) {
+    parts.push(`Rates (credits/1M): input ${count(rates.input)}, output ${count(rates.output)}, cache read ${count(rates.cache_read)}, cache write ${count(rates.cache_write)}`);
+  }
+  return parts.join(" · ");
+}
 function renderTable() {
   renderTableHead();
   const column = COLUMNS.find((item) => item.key === state.table.key) || COLUMNS[1];
@@ -730,6 +919,22 @@ function renderTable() {
       const cell = add(row, "td", "");
       cell.dataset.key = item.key;
       if (item.key === "model") { cell.append(modelButton(entry.model)); continue; }
+      if (item.key === "cost") {
+        cell.title = modelCostTitle(entry);
+        const value = item.value(entry);
+        if (value == null) {
+          cell.textContent = "—";
+          cell.classList.add("muted");
+        } else {
+          const coverage = costCoverage(entry.cost, entry.requests);
+          const wrap = add(cell, "div", "", "cost-cell");
+          add(wrap, "span", usd(value), "cost-cell-main");
+          add(wrap, "span", coverage.state === "partial"
+            ? `${credits(entry.cost.credits, true)} · ${Math.round(coverage.pct)}% priced`
+            : credits(entry.cost.credits, true), coverage.state === "partial" ? "cost-cell-sub partial" : "cost-cell-sub");
+        }
+        continue;
+      }
       const value = item.value(entry);
       cell.textContent = item.format(value);
       if (value == null) cell.classList.add("muted");
@@ -774,6 +979,7 @@ function render(report) {
   for (const entry of data.models) colorFor(entry.model);
   renderContext();
   renderKpis();
+  renderCost();
   renderCompare();
   renderModelChart();
   renderTraffic();

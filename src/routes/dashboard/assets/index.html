@@ -17,7 +17,7 @@
         <span class="brand-text"><strong>Copilot Proxy</strong><span>Analytics</span></span>
       </a>
       <nav class="jump" aria-label="Dashboard sections">
-        <a href="#models-section">Models</a><a href="#traffic-section">Traffic</a><a href="#tokens-section">Tokens</a><a href="#details-section">Details</a>
+        <a href="#cost-section">Cost</a><a href="#models-section">Models</a><a href="#traffic-section">Traffic</a><a href="#tokens-section">Tokens</a><a href="#details-section">Details</a>
       </nav>
       <div class="segmented range" id="range" role="group" aria-label="Time range">
         <button type="button" data-value="1" aria-pressed="false" title="Last hour">1H</button>
@@ -64,6 +64,56 @@
         <article class="kpi"><h3>First token <span class="tag">P50</span></h3><strong id="ttft">—</strong><p id="ttft-detail">&nbsp;</p><svg class="spark accent" id="spark-ttft" aria-hidden="true"></svg></article>
         <article class="kpi"><h3>Output speed <span class="tag">P50</span></h3><strong id="speed">—</strong><p id="speed-detail">&nbsp;</p><svg class="spark violet" id="spark-speed" aria-hidden="true"></svg></article>
         <article class="kpi"><h3>Tokens</h3><strong id="tokens-total">—</strong><p id="tokens-detail">&nbsp;</p><svg class="spark violet" id="spark-tokens" aria-hidden="true"></svg></article>
+      </section>
+
+      <section id="cost-section" class="section" aria-labelledby="cost-heading">
+        <div class="section-head">
+          <div>
+            <h2 id="cost-heading">Estimated cost</h2>
+            <p>Estimated Copilot usage cost including cache reads and writes.</p>
+          </div>
+          <span id="cost-rate-badge" class="badge">100 credits = $1 USD</span>
+        </div>
+        <div class="split reverse">
+          <div class="stack">
+            <article class="panel cost-card">
+              <div class="cost-card-head">
+                <h3>Total estimated cost</h3>
+                <span id="cost-coverage-badge" class="coverage-badge" hidden></span>
+              </div>
+              <div class="cost-primary">
+                <strong id="cost-usd">—</strong>
+                <span id="cost-credits" class="cost-credits">—</span>
+              </div>
+              <div class="meter cost-meter" aria-hidden="true"><span id="cost-coverage-bar"></span></div>
+              <p id="cost-coverage-detail" class="cost-coverage-detail">&nbsp;</p>
+              <p id="cost-exclusion-detail" class="cost-exclusion-detail" hidden></p>
+            </article>
+            <article class="panel side-panel">
+              <div class="cost-components-head">
+                <h3>Cost breakdown</h3>
+                <span id="cost-components-note" class="cost-components-note"></span>
+              </div>
+              <div id="cost-mix-bar" class="cost-mix-bar" role="img" aria-label="Cost breakdown by component"></div>
+              <ul id="cost-components" class="cost-components" aria-label="Estimated cost components"></ul>
+            </article>
+          </div>
+          <article class="panel chart-panel cost-chart-panel">
+            <div class="panel-head">
+              <div>
+                <h3>Estimated cost over time</h3>
+                <p id="cost-chart-note">Stacked by pricing component per bucket (USD).</p>
+              </div>
+            </div>
+            <div id="cost-legend" class="legend"></div>
+            <div class="chart">
+              <svg id="cost-chart" role="group" aria-label="Estimated cost over time"></svg>
+              <div id="cost-tooltip" class="tooltip" hidden></div>
+              <p id="cost-empty" class="chart-empty" hidden>No priced requests in this range.</p>
+            </div>
+            <p id="cost-disclaimer" class="panel-note cost-disclaimer">Current configured model rates are applied to historical requests in this range (100 credits = $1 USD). Estimates are informational and not billing invoices.</p>
+          </article>
+        </div>
       </section>
 
       <section id="models-section" class="section" aria-labelledby="models-heading">
