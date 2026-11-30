@@ -380,7 +380,12 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
       group = { summary: new Accumulator(), costRates: modelCostRates(sample.model), observations: [] };
       grouped.set(sample.model, group);
     }
-    const cost = estimateRequestCost(group.costRates, usage);
+    // A legacy row could default to zero when it never got usage. A failed or
+    // interrupted response can also have an all-zero placeholder from an early event.
+    const placeholderUsage = usage.input === 0 && usage.output === 0 &&
+      usage.input_cache_read === 0 && usage.input_cache_write === 0 &&
+      (sample.reasoning === null || item.error);
+    const cost = placeholderUsage ? "missing_usage_requests" : estimateRequestCost(group.costRates, usage);
     total.add(item, usage, cost);
     timeline[bucket].add(item, usage, cost);
     group.summary.add(item, usage, cost);

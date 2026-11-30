@@ -49,10 +49,11 @@ function usd(value) {
 }
 function axisUsd(value) {
   if (value === 0) return "$0";
-  if (value < 0.01) return `$${String(Number(value.toFixed(4)))}`;
+  if (value < 0.01) return `$${value.toLocaleString(undefined, { maximumSignificantDigits: 2 })}`;
   if (value < 1000) return `$${trim(value)}`;
   return `$${compactFormat.format(value)}`;
 }
+const partialPercent = (value) => value >= 99.95 ? ">99.9%" : percent(value);
 function credits(value, short = false) {
   if (value == null || !Number.isFinite(value)) return "—";
   const unit = short ? "cr" : "credits";
@@ -532,7 +533,7 @@ function renderCost() {
   const hasUsd = cost != null && cost.usd != null;
 
   text("cost-rate-badge", `${count(rate)} credits = $1 USD`);
-  text("cost-disclaimer", `Current configured model rates are applied to historical requests in this range (${count(rate)} credits = $1 USD). Estimates are informational and not billing invoices.`);
+  text("cost-disclaimer", `Historical estimates use the current rate card and the token details recorded at the time. This is not a billing invoice.`);
 
   const usdNode = $("cost-usd");
   usdNode.textContent = usd(cost?.usd);
@@ -545,7 +546,7 @@ function renderCost() {
     badge.className = "coverage-badge good";
     badge.hidden = false;
   } else if (coverage.state === "partial") {
-    badge.textContent = `Partial · ${percent(coverage.pct)}`;
+    badge.textContent = `Partial · ${partialPercent(coverage.pct)}`;
     badge.className = "coverage-badge warn";
     badge.hidden = false;
   } else if (coverage.state === "unpriced") {
@@ -563,7 +564,7 @@ function renderCost() {
   if (coverage.state === "unavailable") text("cost-coverage-detail", "Cost data is not included in this report.");
   else if (coverage.state === "empty") text("cost-coverage-detail", "No requests in this range.");
   else if (coverage.state === "unpriced") text("cost-coverage-detail", `Priced 0 / ${count(summary.requests)} requests — total cost is unknown, not $0.00.`);
-  else if (coverage.state === "partial") text("cost-coverage-detail", `Priced ${count(coverage.priced)} / ${count(summary.requests)} requests (${percent(coverage.pct)}). Shown total covers priced requests only.`);
+  else if (coverage.state === "partial") text("cost-coverage-detail", `Priced ${count(coverage.priced)} / ${count(summary.requests)} requests (${partialPercent(coverage.pct)}). Shown total covers priced requests only.`);
   else text("cost-coverage-detail", `Priced ${count(coverage.priced)} / ${count(summary.requests)} requests (100%).`);
 
   const exclusion = $("cost-exclusion-detail");
@@ -887,7 +888,7 @@ function modelCostTitle(entry) {
   } else if (cost && cost.usd != null) {
     parts.push(`${usd(cost.usd)} (${credits(cost.credits)})`);
     parts.push(coverage.state === "partial"
-      ? `Partial: ${count(coverage.priced)} / ${count(entry.requests)} requests priced (${percent(coverage.pct)})`
+      ? `Partial: ${count(coverage.priced)} / ${count(entry.requests)} requests priced (${partialPercent(coverage.pct)})`
       : `Priced ${count(coverage.priced)} / ${count(entry.requests)} requests`);
     if (coverage.reasons.length) parts.push(`Excluded: ${coverage.reasons.join(", ")}`);
     if (cost.components_usd) {
@@ -930,7 +931,7 @@ function renderTable() {
           const wrap = add(cell, "div", "", "cost-cell");
           add(wrap, "span", usd(value), "cost-cell-main");
           add(wrap, "span", coverage.state === "partial"
-            ? `${credits(entry.cost.credits, true)} · ${Math.round(coverage.pct)}% priced`
+            ? `${credits(entry.cost.credits, true)} · ${partialPercent(coverage.pct)} priced`
             : credits(entry.cost.credits, true), coverage.state === "partial" ? "cost-cell-sub partial" : "cost-cell-sub");
         }
         continue;

@@ -157,11 +157,11 @@ test("the dashboard script only references elements that exist in the page", () 
   // Syntax check without executing the browser code.
   assert.doesNotThrow(() => new Script(dashboardAssets.script, { filename: "app.js" }));
   const ids = new Set([...dashboardAssets.html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
-  const referenced = [...dashboardAssets.script.matchAll(/\$\("([^"]+)"\)/g)].map((match) => match[1]);
+  const referenced = [...dashboardAssets.script.matchAll(/(?:\$|\btext)\("([^"]+)"/g)].map((match) => match[1]);
   assert.ok(referenced.length > 40);
   assert.deepEqual(referenced.filter((id) => !ids.has(id)), []);
   // Template references: `${name}-chart`, `-legend`, `-tooltip`, `-empty` for each time chart, and donut parts.
-  for (const name of ["model", "traffic", "token"]) {
+  for (const name of ["cost", "model", "traffic", "token"]) {
     for (const part of ["chart", "legend", "tooltip", "empty"]) assert.ok(ids.has(`${name}-${part}`), `${name}-${part}`);
   }
   for (const part of ["chart", "legend"]) assert.ok(ids.has(`outcomes-${part}`));

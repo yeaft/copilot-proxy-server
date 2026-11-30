@@ -96,6 +96,18 @@ test("cost totals use per-request model rates across outcomes, models and time b
   ]);
 });
 
+test("legacy and failed all-zero placeholders are not counted as known free usage", () => {
+  const zeroUsage = { input: 0, output: 0, input_cache_read: 0, input_cache_write: 0 };
+  const result = report({ from: 0, to: 30, step: 10 }, [
+    sample(1, "gpt-6.2-sol", zeroUsage),
+    sample(11, "gpt-6.2-sol", { ...zeroUsage, reasoning: 0, status: 499, outcome: "cancelled" }),
+    sample(21, "gpt-6.2-sol", { ...zeroUsage, reasoning: 0 }),
+  ]);
+  assert.deepEqual(result.trend.map(({ cost }) => cost.usd), [null, null, 0]);
+  assert.equal(result.summary.cost.missing_usage_requests, 2);
+  assert.equal(result.summary.cost.priced_requests, 1);
+});
+
 test("averages preserve fractional values; percentiles use nearest rank", () => {
   const data = report({ from: 0, to: 10, step: 10 }, [
     sample(1, "a", { duration_ms: 2 }),
