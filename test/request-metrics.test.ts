@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, test } from "node:test";
 
-import { closeDatabase, getDb, initDatabase } from "../src/lib/db.js";
+import { closeDatabase, getDb, initDatabase, readMetricSamples } from "../src/lib/db.js";
+import { buildMetricsReport, resolveMetricsWindow, ROW_LIMIT, MODEL_LIMIT } from "../src/lib/metrics-report.js";
 import { UpstreamHeadersTimeoutError } from "../src/lib/error.js";
 import { state } from "../src/lib/state.js";
 import { app } from "../src/server.js";
@@ -243,7 +244,7 @@ test("responses-only models: an upstream failure inside the bridged stream is a 
 });
 
 test("native /v1/responses streams record usage, reasoning and incomplete responses", async (t) => {
-  const usage = { input_tokens: 50, output_tokens: 30, total_tokens: 80, input_tokens_details: { cached_tokens: 40 }, output_tokens_details: { reasoning_tokens: 12 } };
+  const usage = { input_tokens: 50, output_tokens: 30, total_tokens: 80, input_tokens_details: { cached_tokens: 40, cache_write_tokens: 2 }, output_tokens_details: { reasoning_tokens: 12 } };
   const upstream = t.mock.method(globalThis, "fetch", async () => sse([
     responsesEvent({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "Hi" }),
     responsesEvent({ type: "response.completed", response: { id: "r1", created_at: 1, status: "completed", output: [], usage } }),
@@ -262,6 +263,30 @@ test("native /v1/responses streams record usage, reasoning and incomplete respon
   assert.ok(completed.ttfb_ms >= 1);
   // Same as llm-proxy: response.incomplete means the response was cut short.
   assert.deepEqual([incomplete.outcome, incomplete.ttfb_ms], ["stream_error", 0]);
+  const window = resolveMetricsWindow({}, Date.now() + 1_000);
+  const samples = readMetricSamples(window, ROW_LIMIT, MODEL_LIMIT);
+  const report = buildMetricsReport(window, { ...samples, droppedSinceStart: 0 });
+  assert.equal(report.summary.cost.priced_requests, 2);
+  assert.equal(report.summary.cost.usd, 0.0000329);
+  assert.deepEqual(report.summary.cost.components_usd, {
+    uncached_input: 0.0000016, output: 0.00003, cache_read: 0.0000008, cache_write: 0.0000005,
+  });
+});
+
+test("does not log omitted input or output totals as measured zeros", async (t) => {
+  const upstream = t.mock.method(globalThis, "fetch", async () => sse([
+    finish({ ...chatUsage, completion_tokens: undefined }), "data: [DONE]\n\n",
+  ]));
+  await (await chat({ model: "gemini-4-carbon", stream: true })).text();
+  upstream.mock.mockImplementation(async () => sse([
+    responsesEvent({ type: "response.completed", response: {
+      id: "r1", created_at: 1, status: "completed", output: [], usage: { output_tokens: 30 },
+    } }),
+  ]));
+  await (await post("/v1/responses", { model: "gpt-6-luna", input: "hi", stream: true })).text();
+  assert.deepEqual((await waitForRows(2)).map((row) => [row.endpoint, row.usage_known]), [
+    ["openai", 0], ["responses", 0],
+  ]);
 });
 
 test("Anthropic and Gemini streams are recorded under their endpoints", async (t) => {

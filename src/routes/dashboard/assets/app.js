@@ -532,8 +532,11 @@ function renderCost() {
   const coverage = costCoverage(cost, summary.requests);
   const hasUsd = cost != null && cost.usd != null;
 
+  const limited = data.truncated;
   text("cost-rate-badge", `${count(rate)} credits = $1 USD`);
-  text("cost-disclaimer", `Historical estimates use the current rate card and the token details recorded at the time. This is not a billing invoice.`);
+  text("cost-total-heading", limited ? "Estimated cost of included requests" : "Total estimated cost");
+  $("cost-limit").hidden = !limited;
+  text("cost-limit", limited ? `Only the newest ${count(summary.requests)} requests in this range are included.` : "");
 
   const usdNode = $("cost-usd");
   usdNode.textContent = usd(cost?.usd);
@@ -542,8 +545,8 @@ function renderCost() {
 
   const badge = $("cost-coverage-badge");
   if (coverage.state === "full") {
-    badge.textContent = "100% priced";
-    badge.className = "coverage-badge good";
+    badge.textContent = limited ? "Limited range" : "100% priced";
+    badge.className = limited ? "coverage-badge warn" : "coverage-badge good";
     badge.hidden = false;
   } else if (coverage.state === "partial") {
     badge.textContent = `Partial · ${partialPercent(coverage.pct)}`;
@@ -565,7 +568,7 @@ function renderCost() {
   else if (coverage.state === "empty") text("cost-coverage-detail", "No requests in this range.");
   else if (coverage.state === "unpriced") text("cost-coverage-detail", `Priced 0 / ${count(summary.requests)} requests — total cost is unknown, not $0.00.`);
   else if (coverage.state === "partial") text("cost-coverage-detail", `Priced ${count(coverage.priced)} / ${count(summary.requests)} requests (${partialPercent(coverage.pct)}). Shown total covers priced requests only.`);
-  else text("cost-coverage-detail", `Priced ${count(coverage.priced)} / ${count(summary.requests)} requests (100%).`);
+  else text("cost-coverage-detail", `Priced all ${count(coverage.priced)} ${limited ? "included requests" : "recorded requests"}.`);
 
   const exclusion = $("cost-exclusion-detail");
   exclusion.hidden = !coverage.reasons.length;
@@ -597,9 +600,9 @@ function renderCost() {
   mixBar.setAttribute("aria-label", `Cost breakdown: ${mixParts.join(", ")}`);
 
   const hasTrendCost = data.trend.some((bucket) => bucket.cost?.usd != null);
-  text("cost-chart-note", coverage.state === "partial"
-    ? "Stacked by pricing component per bucket (USD). Reflects priced requests only."
-    : "Stacked by pricing component per bucket (USD).");
+  text("cost-chart-note", limited ? "USD by component, for included requests only."
+    : coverage.state === "partial" ? "USD by component, for priced requests only."
+      : "Stacked by pricing component per bucket (USD).");
   const series = COST_COMPONENTS.map((item) => ({
     key: `cost-${item.key}`,
     label: item.label,

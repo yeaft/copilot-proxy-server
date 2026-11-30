@@ -96,15 +96,16 @@ test("cost totals use per-request model rates across outcomes, models and time b
   ]);
 });
 
-test("legacy and failed all-zero placeholders are not counted as known free usage", () => {
+test("all-zero placeholders remain unknown, but measured zero-rate usage costs zero", () => {
   const zeroUsage = { input: 0, output: 0, input_cache_read: 0, input_cache_write: 0 };
   const result = report({ from: 0, to: 30, step: 10 }, [
     sample(1, "gpt-6.2-sol", zeroUsage),
     sample(11, "gpt-6.2-sol", { ...zeroUsage, reasoning: 0, status: 499, outcome: "cancelled" }),
-    sample(21, "gpt-6.2-sol", { ...zeroUsage, reasoning: 0 }),
+    sample(12, "gpt-6.2-sol", { ...zeroUsage, reasoning: 0 }),
+    sample(21, "gemini-4-neon", { ...zeroUsage, input: 100, input_cache_write: 100, reasoning: 0 }),
   ]);
   assert.deepEqual(result.trend.map(({ cost }) => cost.usd), [null, null, 0]);
-  assert.equal(result.summary.cost.missing_usage_requests, 2);
+  assert.equal(result.summary.cost.missing_usage_requests, 3);
   assert.equal(result.summary.cost.priced_requests, 1);
 });
 
@@ -279,14 +280,19 @@ test("labels results by outcome and status", () => {
 });
 
 test("reports only the newest ROW_LIMIT requests and flags truncation", () => {
-  const samples = Array.from({ length: ROW_LIMIT + 1 }, () => sample(5, "a"));
+  const model = "gpt-6.2-sol";
+  const usage = { input: 100, output: 0, input_cache_read: 0, input_cache_write: 0 };
+  const samples = Array.from({ length: ROW_LIMIT }, () => sample(5, model, usage));
+  samples.push(sample(4, model, { ...usage, input: 1_000_000 }));
   const data = buildMetricsReport(
     { from: 0, to: 10, step: 10 },
-    { samples, availableModels: ["a"], modelListTruncated: false, droppedSinceStart: 3 }
+    { samples, availableModels: [model], modelListTruncated: false, droppedSinceStart: 3 }
   );
   assert.equal(data.truncated, true);
   assert.equal(data.summary.requests, ROW_LIMIT);
+  assert.equal(data.summary.cost.priced_requests, ROW_LIMIT);
+  assert.equal(data.summary.cost.usd, 20);
   assert.equal(data.dropped_since_start, 3);
-  assert.deepEqual(data.available_models, ["a"]);
+  assert.deepEqual(data.available_models, [model]);
   assert.equal(report({ from: 0, to: 10, step: 10 }, [sample(5, "a")]).truncated, false);
 });

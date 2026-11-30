@@ -18,20 +18,23 @@ const UNRESOLVED_MODEL = "(unresolved)";
 /** nginx's status for a client that closed the connection before the response completed. */
 const CLIENT_CLOSED_STATUS = 499;
 
-export function chatUsage(usage: ChatCompletionUsage): TokenUsage {
+export function chatUsage(usage: ChatCompletionUsage): TokenUsage | null {
+  // An upstream may send an incomplete usage object; omitted totals are not zero.
+  if (typeof usage.prompt_tokens !== "number" || typeof usage.completion_tokens !== "number") return null;
   return {
-    input: usage.prompt_tokens ?? 0,
-    output: usage.completion_tokens ?? 0,
+    input: usage.prompt_tokens,
+    output: usage.completion_tokens,
     cacheRead: usage.prompt_tokens_details?.cached_tokens ?? 0,
     cacheWrite: usage.prompt_tokens_details?.cache_write_tokens ?? 0,
     reasoning: usage.completion_tokens_details?.reasoning_tokens ?? usage.reasoning_tokens ?? 0,
   };
 }
 
-export function responsesUsage(usage: ResponsesUsage): TokenUsage {
+export function responsesUsage(usage: ResponsesUsage): TokenUsage | null {
+  if (typeof usage.input_tokens !== "number" || typeof usage.output_tokens !== "number") return null;
   return {
-    input: usage.input_tokens ?? 0,
-    output: usage.output_tokens ?? 0,
+    input: usage.input_tokens,
+    output: usage.output_tokens,
     cacheRead: usage.input_tokens_details?.cached_tokens ?? 0,
     cacheWrite: usage.input_tokens_details?.cache_write_tokens ?? 0,
     reasoning: usage.output_tokens_details?.reasoning_tokens ?? 0,
@@ -105,7 +108,7 @@ export class RequestObservation {
       this.failed = true;
       return;
     }
-    if (chunk.usage) this.usage = chatUsage(chunk.usage);
+    if (chunk.usage) this.reportUsage(chatUsage(chunk.usage));
     if (!Array.isArray(chunk.choices)) return;
     if (hasChatOutput(chunk as ChatCompletionChunk)) this.firstToken();
     if (chunk.choices.some((choice) => choice?.finish_reason)) this.terminal = true;
@@ -126,7 +129,7 @@ export class RequestObservation {
     const data = (value && typeof value === "object" ? value : {}) as Partial<ResponseStreamEvent>;
     const type = event || (typeof data.type === "string" ? data.type : "");
     if (hasResponsesOutput(type, data.delta)) this.firstToken();
-    if (data.response?.usage) this.usage = responsesUsage(data.response.usage);
+    if (data.response?.usage) this.reportUsage(responsesUsage(data.response.usage));
     // Same terminal and failure events as llm-proxy: an incomplete response was cut short.
     if (type === "response.completed" || type === "response.incomplete" || type === "response.failed") {
       this.terminal = true;

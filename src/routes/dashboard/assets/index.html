@@ -78,7 +78,7 @@
           <div class="stack">
             <article class="panel cost-card">
               <div class="cost-card-head">
-                <h3>Total estimated cost</h3>
+                <h3 id="cost-total-heading">Total estimated cost</h3>
                 <span id="cost-coverage-badge" class="coverage-badge" hidden></span>
               </div>
               <div class="cost-primary">
@@ -88,6 +88,7 @@
               <div class="meter cost-meter" aria-hidden="true"><span id="cost-coverage-bar"></span></div>
               <p id="cost-coverage-detail" class="cost-coverage-detail">&nbsp;</p>
               <p id="cost-exclusion-detail" class="cost-exclusion-detail" hidden></p>
+              <p id="cost-limit" class="cost-exclusion-detail" hidden></p>
             </article>
             <article class="panel side-panel">
               <div class="cost-components-head">
@@ -111,7 +112,7 @@
               <div id="cost-tooltip" class="tooltip" hidden></div>
               <p id="cost-empty" class="chart-empty" hidden>No priced requests in this range.</p>
             </div>
-            <p id="cost-disclaimer" class="panel-note cost-disclaimer">Historical estimates use the current rate card and the token details recorded at the time. This is not a billing invoice.</p>
+            <p class="panel-note cost-disclaimer">Historical estimates use current rates. Cache reads or writes missing from the stored breakdown are assumed to be zero; older records may omit them. These estimates are not a billing invoice.</p>
           </article>
         </div>
       </section>

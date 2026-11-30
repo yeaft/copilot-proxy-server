@@ -88,5 +88,6 @@ test("unknown rate, missing usage, and invalid splits are distinct from a legiti
     assert.equal(result.usd, null);
     assert.equal(result.invalid_usage_requests, 1);
   }
-  assert.equal(estimate("gpt-6.2-sol", { input: 0, output: 0, input_cache_read: 0, input_cache_write: 0 }).usd, 0);
+  assert.equal(estimate("gpt-6.2-sol", { input: 0, output: 0, input_cache_read: 0, input_cache_write: 0 }).missing_usage_requests, 1);
+  assert.equal(estimate("gemini-4-neon", { input: 50, output: 0, input_cache_read: 0, input_cache_write: 50 }).usd, 0);
 });

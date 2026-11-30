@@ -62,6 +62,8 @@ type RequestCost = Components<bigint> | Exclusion;
 export function estimateRequestCost(rates: CostRates | null, usage: CostUsage): RequestCost {
   const { input, output, input_cache_read: read, input_cache_write: write } = usage;
   if (input === null || output === null || read === null || write === null) return "missing_usage_requests";
+  // The stored row cannot distinguish an all-zero placeholder from empty usage.
+  if (input === 0 && output === 0 && read === 0 && write === 0) return "missing_usage_requests";
   if (!rates) return "unpriced_requests";
   if (![input, output, read, write].every((tokens) => Number.isSafeInteger(tokens) && tokens >= 0)
       || read > input || write > input - read) return "invalid_usage_requests";
