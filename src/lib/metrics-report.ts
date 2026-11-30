@@ -1,8 +1,8 @@
 /**
- * Dashboard analytics report. A port of llm-proxy's `src/metrics.rs` report so both
- * dashboards share one client (`routes/dashboard/assets/app.js`) and the same semantics.
- * Kept free of I/O: the caller supplies rows newest first.
+ * Dashboard analytics report, based on llm-proxy's `src/metrics.rs` report.
+ * Copilot cost estimates extend the shared shape. The caller supplies rows newest first.
  */
+import { CREDITS_PER_USD, CostAccumulator, estimateRequestCost, modelCostRates, type CostSummary } from "./pricing.js";
 
 const DAY_MS = 86_400_000;
 const MAX_WINDOW_MS = 31 * DAY_MS;
@@ -269,10 +269,14 @@ interface CacheRate {
 interface Summary extends Point {
   usage: TokenTotals;
   input_cache_rate: CacheRate;
+  cost: CostSummary;
 }
+
+type ModelRates = ReturnType<typeof modelCostRates>;
 
 class Accumulator {
   readonly performance = new Performance();
+  private cost = new CostAccumulator();
   private usage = Object.fromEntries(
     TOKEN_KEYS.map((key) => [key, { tokens: null, reported: 0 }])
   ) as TokenTotals;
@@ -284,8 +288,9 @@ class Accumulator {
     return this.performance.requests;
   }
 
-  add(item: Observation, usage: Usage): void {
+  add(item: Observation, usage: Usage, cost: ReturnType<typeof estimateRequestCost>): void {
     this.performance.add(item);
+    this.cost.add(cost);
     for (const key of TOKEN_KEYS) {
       const value = usage[key];
       if (value === null) continue;
@@ -309,6 +314,7 @@ class Accumulator {
         percent: this.cacheInput > 0 ? (this.cacheRead / this.cacheInput) * 100 : null,
         reported: this.cacheReported,
       },
+      cost: this.cost.finish(),
     };
   }
 }
@@ -317,8 +323,9 @@ export interface MetricsReport {
   from: number;
   to: number;
   step: number;
+  pricing: { credits_per_usd: number };
   summary: Summary;
-  models: Array<{ model: string } & Summary>;
+  models: Array<{ model: string; cost_rates: ModelRates } & Summary>;
   available_models: Array<string>;
   model_list_truncated: boolean;
   results: Array<Share>;
@@ -344,7 +351,11 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
   for (let start = from; start < to; start += step) timeline.push(new Accumulator());
 
   const total = new Accumulator();
-  const grouped = new Map<string, { summary: Accumulator; observations: Array<{ bucket: number } & Observation> }>();
+  const grouped = new Map<string, {
+    summary: Accumulator;
+    costRates: ModelRates;
+    observations: Array<{ bucket: number } & Observation>;
+  }>();
   const results = new Map<string, number>();
   const endpoints = new Map<string, number>();
   const truncated = input.samples.length > ROW_LIMIT;
@@ -364,11 +375,15 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
     const label = resultLabel(sample.status, sample.outcome);
     results.set(label, (results.get(label) ?? 0) + 1);
     endpoints.set(sample.endpoint, (endpoints.get(sample.endpoint) ?? 0) + 1);
-    total.add(item, usage);
-    timeline[bucket].add(item, usage);
     let group = grouped.get(sample.model);
-    if (!group) grouped.set(sample.model, (group = { summary: new Accumulator(), observations: [] }));
-    group.summary.add(item, usage);
+    if (!group) {
+      group = { summary: new Accumulator(), costRates: modelCostRates(sample.model), observations: [] };
+      grouped.set(sample.model, group);
+    }
+    const cost = estimateRequestCost(group.costRates, usage);
+    total.add(item, usage, cost);
+    timeline[bucket].add(item, usage, cost);
+    group.summary.add(item, usage, cost);
     group.observations.push({ bucket, ...item });
   }
 
@@ -380,8 +395,13 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
     from,
     to,
     step,
+    pricing: { credits_per_usd: CREDITS_PER_USD },
     summary: total.finish(),
-    models: ranked.slice(0, MODEL_LIMIT).map(([model, group]) => ({ model, ...group.summary.finish() })),
+    models: ranked.slice(0, MODEL_LIMIT).map(([model, group]) => ({
+      model,
+      cost_rates: group.costRates,
+      ...group.summary.finish(),
+    })),
     available_models: input.availableModels,
     model_list_truncated: input.modelListTruncated || grouped.size > MODEL_LIMIT,
     results: shares(results),

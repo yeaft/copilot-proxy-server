@@ -351,9 +351,12 @@ Features:
 - Requests, success rate, latency (P50/P95/P99/average), time to first token, output speed, and tokens, with per-model comparison, trends, and a sortable table
 - Outcomes (completed, HTTP errors, timeouts, stream errors, incomplete streams, cancellations, rejected requests) and endpoints
 - Token usage and input cache hit rate
+- Estimated Copilot token cost in US dollars and credits, with separate uncached input, output, cache read and cache write charges, plus per-model totals
 - 1H to 30D or a custom range up to 31 days, model filter, bucket size, live refresh, light/dark theme
 
-`GET /dashboard/api/metrics?from=<ms>&to=<ms>[&model=<id>][&step=<ms>]` returns the report as JSON, in the same shape as llm-proxy's `/api/metrics`. Reports are built on a worker thread, so large ranges do not stall proxied requests.
+`GET /dashboard/api/metrics?from=<ms>&to=<ms>[&model=<id>][&step=<ms>]` returns the llm-proxy report shape plus `pricing`, `cost` on `summary`/`models`/`trend`, and `cost_rates` (credits per million tokens) on each model. Reports are built on a worker thread, so large ranges do not stall proxied requests.
+
+Cost estimates apply the configured Copilot rate card (`src/lib/pricing.ts`) to recorded usage in the selected window, including historical rows at the rates in the current build. At **100 credits per USD**, each request is priced as `(input - cache reads - cache writes) × input rate + output × output rate + cache reads × read rate + cache writes × write rate`, divided by one million for credits. Output already includes reasoning tokens. A listed rate of zero (for example, some cache writes) means no charge for those tokens. Requests with unknown rates (including non-Copilot traffic), missing usage, or invalid token counts are excluded and counted separately; a total with no priced requests is `null`, not zero. Older rows use only the usage stored at the time, so missing cache detail cannot be recovered. The estimates are not provider invoices and do not account for plan allowances or other adjustments.
 
 Only metadata is stored, never prompts or responses. Rows from before outcome tracking count as completed. Output speed excludes reasoning tokens and needs rows that record them, so it has no history from earlier versions.
 

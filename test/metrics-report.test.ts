@@ -73,6 +73,29 @@ test("buckets requests and keeps token coverage, latency and results per window"
   assert.equal(data.models.length, 1);
 });
 
+test("cost totals use per-request model rates across outcomes, models and time buckets", () => {
+  const usage = { input: 1_000_000, output: 100_000, input_cache_read: 600_000, input_cache_write: 200_000 };
+  const result = report({ from: 0, to: 30, step: 10 }, [
+    sample(1, "gpt-6.2-sol", { ...usage, reasoning: 40_000, endpoint: "responses" }),
+    sample(11, "gemini-4-neon", { ...usage, outcome: "incomplete", endpoint: "gemini" }),
+    sample(12, "other", usage),
+    sample(13, "gpt-6.2-sol", { ...usage, input: 10 }),
+    sample(14, "gpt-6.2-sol", { status: 504, outcome: "timeout" }),
+  ]);
+  assert.deepEqual(result.summary.cost, {
+    credits: 415,
+    usd: 4.15,
+    components_usd: { uncached_input: 1, output: 2.5, cache_read: 0.15, cache_write: 0.5 },
+    priced_requests: 2, missing_usage_requests: 1, unpriced_requests: 1, invalid_usage_requests: 1,
+  });
+  assert.deepEqual(result.models.map(({ model, cost }) => [model, cost.usd]), [
+    ["gpt-6.2-sol", 1.96], ["gemini-4-neon", 2.19], ["other", null],
+  ]);
+  assert.deepEqual(result.trend.map(({ cost }) => [cost.usd, cost.priced_requests]), [
+    [1.96, 1], [2.19, 1], [null, 0],
+  ]);
+});
+
 test("averages preserve fractional values; percentiles use nearest rank", () => {
   const data = report({ from: 0, to: 10, step: 10 }, [
     sample(1, "a", { duration_ms: 2 }),
