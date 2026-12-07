@@ -84,6 +84,7 @@ test("signed-in users get the llm-proxy style dashboard and its assets", async (
   const html = await page.text();
   assert.match(html, /<title>Copilot Proxy · Analytics<\/title>/);
   assert.match(html, /src="\/dashboard\/app.js"/);
+  for (const id of ["cost-models", "cost-detail", "input-tpm-peak"]) assert.ok(html.includes(`id="${id}"`));
 
   const script = await get("/dashboard/app.js", cookie);
   assert.equal(script.status, 200);
@@ -113,11 +114,15 @@ test("the metrics API validates its window and returns the llm-proxy report shap
   assert.deepEqual(report.summary.output_tps, { count: 1, p50: 100, overall: 100 });
   assert.deepEqual(report.summary.input_cache_rate, { percent: 60, reported: 1 });
   assert.deepEqual(report.pricing, { credits_per_usd: 100 });
+  const peak = report.summary.input_tpm_peak;
+  assert.equal(peak.tokens, 1_000);
+  assert.equal(peak.minute_start % 60_000, 0);
   const expectedCost = {
     credits: 0.197,
     usd: 0.00197,
     components_usd: { uncached_input: 0.0004, output: 0.00101, cache_read: 0.00006, cache_write: 0.0005 },
-    priced_requests: 1, missing_usage_requests: 1, unpriced_requests: 0, invalid_usage_requests: 0,
+    tokens: { uncached_input: 200, output: 101, cache_read: 600, cache_write: 200 },
+    priced_requests: 1, missing_usage_requests: 0, unpriced_requests: 0, invalid_usage_requests: 0,
   };
   assert.deepEqual(report.summary.cost, expectedCost);
   assert.deepEqual(report.models.find((row: { model: string }) => row.model === "gpt-6.1-sol").cost_rates,
@@ -130,7 +135,9 @@ test("the metrics API validates its window and returns the llm-proxy report shap
 
   const filtered = await (await get(`/dashboard/api/metrics?from=${to - 3_600_000}&to=${to}&model=gpt-6.1-sol&step=60000`, cookie)).json();
   assert.deepEqual([filtered.summary.requests, filtered.step, filtered.trend.length], [1, 60_000, 60]);
-  assert.deepEqual(filtered.summary.cost, { ...expectedCost, missing_usage_requests: 0 });
+  assert.deepEqual(filtered.summary.cost, expectedCost);
+  assert.deepEqual(filtered.summary.input_tpm_peak, peak);
+  assert.deepEqual(filtered.models[0].input_tpm_peak, peak);
   assert.deepEqual(filtered.trend.filter((bucket: { requests: number }) => bucket.requests).map((bucket: { cost: unknown }) => bucket.cost), [filtered.summary.cost]);
 
   for (const query of ["from=50&to=20", "from=0&to=60000&step=10", "from=abc&to=1"]) {

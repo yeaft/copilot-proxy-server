@@ -1,5 +1,5 @@
+/* Dashboard UI adapted from llm-proxy. Keep shared visualizations in sync. */
 "use strict";
-// Adapted from llm-proxy's dashboard/app.js; GET /dashboard/api/metrics returns the same report shape.
 
 const $ = (id) => document.getElementById(id);
 const MINUTE = 60_000;
@@ -16,19 +16,24 @@ const OTHER = "#9ca3af";
 const FAIL = "#ef4444";
 const TOKEN_COLORS = { input: "#5b6cff", output: "#a855f7", input_cache_read: "#14b8a6", input_cache_write: "#f59e0b", output_cache_read: "#0ea5e9", output_cache_write: "#f97316" };
 const TOKEN_LABELS = { input: "Input", output: "Output", input_cache_read: "Input cache read", input_cache_write: "Input cache write", output_cache_read: "Output cache read", output_cache_write: "Output cache write" };
-const COST_COMPONENTS = [
-  { key: "uncached_input", label: "Uncached input", color: TOKEN_COLORS.input },
-  { key: "output", label: "Output", color: TOKEN_COLORS.output },
-  { key: "cache_read", label: "Cache read", color: TOKEN_COLORS.input_cache_read },
-  { key: "cache_write", label: "Cache write", color: TOKEN_COLORS.input_cache_write },
-];
 
+const COST_TYPES = [
+  ["uncached_input", "Uncached input", TOKEN_COLORS.input], ["output", "Output", TOKEN_COLORS.output],
+  ["cache_read", "Cache read", TOKEN_COLORS.input_cache_read], ["cache_write", "Cache write", TOKEN_COLORS.input_cache_write],
+];
 const numberFormat = new Intl.NumberFormat();
+const creditFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const smallCreditFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 });
+const usdFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
+const smallUsdFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 4 });
+const tinyUsdFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 6 });
+const dollars = (value) => value == null ? "—" : value > 0 && value < 0.000001 ? `<${tinyUsdFormat.format(0.000001)}`
+  : (value > 0 && value < 0.01 ? tinyUsdFormat : value > 0 && value < 1 ? smallUsdFormat : usdFormat).format(value);
+const credits = (value) => value == null ? "—" : value > 0 && value < 0.000001 ? `<${smallCreditFormat.format(0.000001)}`
+  : (value > 0 && value < 1 ? smallCreditFormat : creditFormat).format(value);
 const compactFormat = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
-const usdFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const creditsSmallFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const creditsLargeFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const stampFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const minuteStampFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
 const clockFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const dayHourFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric" });
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
@@ -37,53 +42,9 @@ const trim = (value) => String(Number(value.toFixed(2)));
 const count = (value) => value == null ? "—" : numberFormat.format(value);
 const compact = (value) => value == null ? "—" : compactFormat.format(value);
 const percent = (value) => value == null ? "—" : `${value.toFixed(1)}%`;
+const share = (value) => value > 0 && value < 0.05 ? "<0.1%" : percent(value);
 const speed = (value) => value == null ? "—" : `${value.toFixed(value < 10 ? 1 : 0)} tok/s`;
 const plural = (value, word) => `${count(value)} ${word}${value === 1 ? "" : "s"}`;
-function usd(value) {
-  if (value == null || !Number.isFinite(value)) return "—";
-  if (value === 0) return "$0.00";
-  const abs = Math.abs(value);
-  if (abs < 0.0001) return value < 0 ? "-<$0.0001" : "<$0.0001";
-  if (abs < 0.01) return `${value < 0 ? "-" : ""}$${abs.toFixed(4)}`;
-  return usdFormat.format(value);
-}
-function axisUsd(value) {
-  if (value === 0) return "$0";
-  if (value < 0.01) return `$${value.toLocaleString(undefined, { maximumSignificantDigits: 2 })}`;
-  if (value < 1000) return `$${trim(value)}`;
-  return `$${compactFormat.format(value)}`;
-}
-const partialPercent = (value) => value >= 99.95 ? ">99.9%" : percent(value);
-function credits(value, short = false) {
-  if (value == null || !Number.isFinite(value)) return "—";
-  const unit = short ? "cr" : "credits";
-  if (value === 0) return `0 ${unit}`;
-  const abs = Math.abs(value);
-  if (abs < 0.01) return `${value < 0 ? "-" : ""}<0.01 ${unit}`;
-  const formatted = abs < 100 ? creditsSmallFormat.format(value) : creditsLargeFormat.format(value);
-  return `${formatted} ${unit}`;
-}
-function creditsPerUsd(report) {
-  const value = report?.pricing?.credits_per_usd;
-  return Number.isFinite(value) && value > 0 ? value : 100;
-}
-function costCoverage(cost, totalRequests) {
-  if (!cost) return { state: "unavailable", priced: 0, total: totalRequests, pct: null, reasons: [] };
-  if (!(totalRequests > 0)) return { state: "empty", priced: 0, total: 0, pct: null, reasons: [] };
-  const priced = cost.priced_requests ?? 0;
-  const unpriced = cost.unpriced_requests ?? 0;
-  const missing = cost.missing_usage_requests ?? 0;
-  const invalid = cost.invalid_usage_requests ?? 0;
-  const reasons = [];
-  if (unpriced > 0) reasons.push(`${count(unpriced)} unpriced model`);
-  if (missing > 0) reasons.push(`${count(missing)} missing usage`);
-  if (invalid > 0) reasons.push(`${count(invalid)} invalid usage`);
-  const accounted = priced + unpriced + missing + invalid;
-  if (totalRequests > accounted) reasons.push(`${count(totalRequests - accounted)} excluded`);
-  if (priced <= 0 || cost.usd == null) return { state: "unpriced", priced: 0, total: totalRequests, pct: 0, reasons };
-  if (priced < totalRequests) return { state: "partial", priced, total: totalRequests, pct: Math.min(100, priced / totalRequests * 100), reasons };
-  return { state: "full", priced, total: totalRequests, pct: 100, reasons };
-}
 function duration(value) {
   if (value == null) return "—";
   if (value < 999.5) return `${Math.round(value)} ms`;
@@ -150,7 +111,7 @@ const MODEL_METRICS = {
 };
 const TOKEN_VIEWS = ["totals", "cache", "cache-rate"];
 const state = {
-  range: "24", from: null, to: null, model: "", step: "auto",
+  range: "24", from: null, to: null, model: "", costModel: "", step: "auto",
   compare: "latency", sort: "best", modelMetric: "latency-p50", tokenView: "totals",
   table: { key: "requests", descending: true }, hidden: new Set(), customOpen: false,
 };
@@ -171,6 +132,7 @@ function loadState() {
     else state.range = "24";
   }
   state.model = (params.get("model") || "").slice(0, 4096);
+  state.costModel = (params.get("cost_model") || "").slice(0, 4096);
   state.step = pick("step", [...$("step").options].map((option) => option.value), "auto");
   state.compare = pick("compare", Object.keys(COMPARE), "latency");
   state.sort = pick("sort", ["best", "traffic"], "best");
@@ -182,6 +144,7 @@ function saveState() {
   if (state.range !== "24") params.set("range", state.range);
   if (state.range === "custom") { params.set("from", state.from); params.set("to", state.to); }
   if (state.model) params.set("model", state.model);
+  if (state.costModel) params.set("cost_model", state.costModel);
   if (state.step !== "auto") params.set("step", state.step);
   if (state.compare !== "latency") params.set("compare", state.compare);
   if (state.sort !== "best") params.set("sort", state.sort);
@@ -341,12 +304,7 @@ function timeChart(name, series, options) {
   root.append(crosshair);
   const describeBucket = (index) => {
     const rows = visible.map((item) => [item, (item.format || options.format)(item.values[index])]);
-    const extra = options.bucketNote ? options.bucketNote(trend[index], index) : "";
-    return {
-      rows,
-      extra,
-      label: `${bucketLabel(trend[index])} · ${rows.map(([item, value]) => `${item.tooltipLabel || item.label}: ${value}`).join(" · ")}${extra ? ` · ${extra}` : ""}`,
-    };
+    return { rows, label: `${bucketLabel(trend[index])} · ${rows.map(([item, value]) => `${item.tooltipLabel || item.label}: ${value}`).join(" · ")}` };
   };
   const show = (index) => {
     const bucket = trend[index];
@@ -356,22 +314,19 @@ function timeChart(name, series, options) {
     crosshair.classList.add("on");
     tip.replaceChildren();
     add(tip, "div", bucketLabel(bucket), "tooltip-title");
-    const desc = describeBucket(index);
-    for (const [item, value] of desc.rows) {
+    for (const [item, value] of describeBucket(index).rows) {
       const row = tint(add(tip, "div", "", "tooltip-row"), item.color);
       add(row, "span", "", "dot");
       add(row, "span", item.tooltipLabel || item.label, "label");
       add(row, "b", value);
     }
     if (options.total && bars.length > 1) {
-      const hasBarValue = bars.some((item) => item.values[index] != null);
-      const totalValue = options.totalValue ? options.totalValue(bucket, index) : (hasBarValue ? stacks[index] : null);
       const row = add(tip, "div", "", "tooltip-row total");
       add(row, "span", "");
       add(row, "span", "Total", "label");
-      add(row, "b", options.format(totalValue));
+      const noTotal = options.nullTotal && bars.every((item) => item.values[index] == null);
+      add(row, "b", options.format(noTotal ? null : stacks[index]));
     }
-    if (desc.extra) add(tip, "div", desc.extra, "tooltip-note");
     tip.hidden = false;
     const flip = cx > width * 0.6;
     tip.classList.toggle("flip", flip);
@@ -523,110 +478,6 @@ function renderKpis() {
   text("tokens-total", compact(tokens(summary.usage)));
   text("tokens-detail", `${compact(summary.usage.input.tokens)} in · ${compact(summary.usage.output.tokens)} out`);
   spark("spark-tokens", trend.map((bucket) => tokens(bucket.usage)), "bar");
-}
-
-function renderCost() {
-  const summary = data.summary;
-  const cost = summary.cost ?? null;
-  const rate = creditsPerUsd(data);
-  const coverage = costCoverage(cost, summary.requests);
-  const hasUsd = cost != null && cost.usd != null;
-
-  const limited = data.truncated;
-  text("cost-rate-badge", `${count(rate)} credits = $1 USD`);
-  text("cost-total-heading", limited ? "Estimated cost of included requests" : "Total estimated cost");
-  $("cost-limit").hidden = !limited;
-  text("cost-limit", limited ? `Only the newest ${count(summary.requests)} requests in this range are included.` : "");
-
-  const usdNode = $("cost-usd");
-  usdNode.textContent = usd(cost?.usd);
-  usdNode.classList.toggle("muted", !hasUsd);
-  text("cost-credits", hasUsd ? credits(cost.credits) : coverage.state === "unpriced" ? "Unpriced" : coverage.state === "unavailable" ? "Unavailable" : "—");
-
-  const badge = $("cost-coverage-badge");
-  if (coverage.state === "full") {
-    badge.textContent = limited ? "Limited range" : "All estimated";
-    badge.className = limited ? "coverage-badge warn" : "coverage-badge";
-    badge.hidden = false;
-  } else if (coverage.state === "partial") {
-    badge.textContent = `Partial · ${partialPercent(coverage.pct)}`;
-    badge.className = "coverage-badge warn";
-    badge.hidden = false;
-  } else if (coverage.state === "unpriced") {
-    badge.textContent = "Unpriced";
-    badge.className = "coverage-badge warn";
-    badge.hidden = false;
-  } else {
-    badge.hidden = true;
-  }
-
-  const barNode = $("cost-coverage-bar");
-  barNode.style.width = `${coverage.pct ?? 0}%`;
-  barNode.className = coverage.state === "partial" ? "warn" : "";
-
-  if (coverage.state === "unavailable") text("cost-coverage-detail", "Cost data is not included in this report.");
-  else if (coverage.state === "empty") text("cost-coverage-detail", "No requests in this range.");
-  else if (coverage.state === "unpriced") text("cost-coverage-detail", `Priced 0 / ${count(summary.requests)} requests — total cost is unknown, not $0.00.`);
-  else if (coverage.state === "partial") text("cost-coverage-detail", `Priced ${count(coverage.priced)} / ${count(summary.requests)} requests (${partialPercent(coverage.pct)}). Shown total covers priced requests only.`);
-  else text("cost-coverage-detail", `Priced all ${count(coverage.priced)} ${limited ? "included requests" : "recorded requests"}.`);
-
-  const exclusion = $("cost-exclusion-detail");
-  exclusion.hidden = !coverage.reasons.length;
-  exclusion.textContent = coverage.reasons.length ? `Excluded: ${coverage.reasons.join(" · ")}.` : "";
-
-  const components = cost?.components_usd ?? null;
-  const compTotal = components ? COST_COMPONENTS.reduce((sum, item) => sum + Math.max(0, components[item.key] ?? 0), 0) : 0;
-  text("cost-components-note", coverage.state === "partial" ? "Priced requests only" : hasUsd ? "USD · share" : "");
-
-  const mixBar = $("cost-mix-bar");
-  mixBar.replaceChildren();
-  const mixParts = [];
-  const list = $("cost-components");
-  list.replaceChildren();
-  for (const item of COST_COMPONENTS) {
-    const val = components ? components[item.key] : null;
-    const share = val == null ? null : compTotal > 0 ? val / compTotal * 100 : (val === 0 ? 0 : null);
-    if (val > 0 && compTotal > 0) {
-      const seg = tint(add(mixBar, "span", ""), item.color);
-      seg.style.width = `${val / compTotal * 100}%`;
-    }
-    mixParts.push(`${item.label}: ${usd(val)}`);
-    const row = tint(add(list, "li", ""), item.color);
-    add(row, "span", "", "dot");
-    add(row, "span", item.label, "name");
-    add(row, "span", usd(val), val == null ? "value muted" : "value");
-    add(row, "span", share == null ? "—" : percent(share), "share");
-  }
-  mixBar.setAttribute("aria-label", `Cost breakdown: ${mixParts.join(", ")}`);
-
-  const hasTrendCost = data.trend.some((bucket) => bucket.cost?.usd != null);
-  text("cost-chart-note", limited ? "USD by component, for included requests only."
-    : coverage.state === "partial" ? "USD by component, for priced requests only."
-      : "Stacked by pricing component per bucket (USD).");
-  const series = COST_COMPONENTS.map((item) => ({
-    key: `cost-${item.key}`,
-    label: item.label,
-    color: item.color,
-    values: data.trend.map((bucket) => bucket.cost?.components_usd?.[item.key] ?? null),
-    type: "bar",
-  }));
-  timeChart("cost", series, {
-    format: usd,
-    axis: axisUsd,
-    total: true,
-    totalValue: (bucket) => bucket.cost?.usd ?? null,
-    bucketNote: (bucket) => {
-      if (!bucket.requests) return "No requests";
-      if (!bucket.cost) return "Cost data unavailable";
-      const cov = costCoverage(bucket.cost, bucket.requests);
-      if (cov.state === "unpriced") return `Unpriced (${plural(bucket.requests, "request")})`;
-      if (cov.state === "partial") return `${credits(bucket.cost.credits)} · Partial: ${count(cov.priced)} / ${count(bucket.requests)} priced`;
-      return `${credits(bucket.cost.credits)} · ${count(cov.priced)} / ${count(bucket.requests)} priced`;
-    },
-    empty: !hasTrendCost,
-    emptyText: coverage.state === "unavailable" ? "Cost data is not included in this report."
-      : summary.requests ? "No priced requests in this range." : "No requests in this range.",
-  });
 }
 
 function measure(entry, metric) {
@@ -802,8 +653,268 @@ function renderTokenChart() {
     format: count, empty: !series.some((item) => item.values.some((value) => value != null)), emptyText: "No reported token usage in this range.",
   });
 }
+function costCoverage(cost) {
+  if (!cost) return "Cost estimates are unavailable for this report.";
+  const completed = cost.priced_requests + cost.unpriced_requests + cost.missing_usage_requests + cost.invalid_usage_requests;
+  if (!completed) return "No successful generation requests.";
+  const omitted = [];
+  if (cost.unpriced_requests) omitted.push(`${count(cost.unpriced_requests)} unpriced`);
+  if (cost.missing_usage_requests) omitted.push(`${count(cost.missing_usage_requests)} with missing usage`);
+  if (cost.invalid_usage_requests) omitted.push(`${count(cost.invalid_usage_requests)} with invalid usage`);
+  return `${count(cost.priced_requests)} of ${count(completed)} successful generations priced${omitted.length ? ` · ${omitted.join(" · ")}` : ""}.`;
+}
+const toUsd = (value) => value == null || !data.pricing.credits_per_usd ? null : value / data.pricing.credits_per_usd;
+
+function renderCost() {
+  const conversion = data.pricing.credits_per_usd;
+  const cost = data.summary.cost;
+  text("cost-total", dollars(cost?.usd));
+  text("cost-credits", cost?.credits == null ? "No priced usage" : `${credits(cost.credits)} credits`);
+  text("cost-exchange", conversion ? `${count(conversion)} credits = $1 USD` : "Estimate unavailable");
+  text("cost-coverage", costCoverage(cost));
+  const breakdown = $("cost-breakdown");
+  breakdown.replaceChildren();
+  const series = COST_TYPES.map(([key, label, color]) => {
+    const item = tint(add(breakdown, "li", ""), color);
+    add(item, "span", "", "dot");
+    add(item, "span", label, "name");
+    const value = cost?.components_usd?.[key];
+    add(item, "strong", dollars(value));
+    if (value != null) add(item, "small", `${credits(value * conversion)} credits`);
+    return { key, label, color, type: "bar", values: data.trend.map((bucket) => bucket.cost?.components_usd?.[key] ?? null) };
+  });
+  timeChart("cost", series, { format: dollars, axis: dollars, total: true, nullTotal: true, empty: cost?.credits == null,
+    emptyText: "No priced generation usage in this range." });
+}
+
+/* Spend by model: a ranking that selects the model shown in the detail panel. */
+function costRanking() {
+  const priced = [];
+  const rest = [];
+  for (const entry of data.models) (entry.cost?.credits != null ? priced : rest).push(entry);
+  priced.sort((a, b) => b.cost.credits - a.cost.credits || b.requests - a.requests || a.model.localeCompare(b.model));
+  rest.sort((a, b) => b.requests - a.requests || a.model.localeCompare(b.model));
+  return { priced, rest };
+}
+function selectedCostModel(ranking) {
+  if (state.model) return state.model;
+  const models = [...ranking.priced, ...ranking.rest].map((entry) => entry.model);
+  return models.includes(state.costModel) ? state.costModel : models[0] ?? null;
+}
+const unusable = (cost) => (cost?.missing_usage_requests ?? 0) + (cost?.invalid_usage_requests ?? 0);
+const unpricedLabel = (cost) => cost?.unpriced_requests ? "Unpriced" : unusable(cost) ? "No usable usage" : "No generations";
+const unpricedReason = (cost) => cost?.unpriced_requests ? "This model has no rate in the pricing table."
+  : unusable(cost) ? "Its successful generations did not report usable token counts."
+    : "No successful generation requests in this range.";
+const partial = (cost) => cost?.credits != null && (cost.unpriced_requests > 0 || unusable(cost) > 0);
+
+function costRow(entry, rank, selected, total, top) {
+  const item = document.createElement("li");
+  const cost = entry.cost;
+  const priced = cost?.credits != null;
+  const info = describe(entry.model);
+  const button = tint(add(item, "button", "", `cmp-row cost-row${priced ? "" : " unpriced"}`), colorFor(entry.model));
+  button.type = "button";
+  button.dataset.model = entry.model;
+  button.title = entry.model;
+  button.setAttribute("aria-pressed", String(entry.model === selected));
+  button.setAttribute("aria-controls", "cost-detail");
+  add(button, "span", rank ? String(rank) : "–", "rank");
+  const name = add(button, "span", "", "cmp-name");
+  const label = add(name, "span", "", "model-label");
+  add(label, "span", "", "swatch");
+  if (info.label) add(label, "span", info.label, `provider ${info.id}`);
+  add(label, "span", info.name, "model-name");
+  const sub = add(name, "span", "", "cmp-sub");
+  const portion = priced && total > 0 ? cost.credits / total * 100 : null;
+  let spoken;
+  if (priced) {
+    const average = dollars(toUsd(cost.credits / cost.priced_requests));
+    add(sub, "span", plural(cost.priced_requests, "generation"));
+    add(sub, "span", `${average} avg`);
+    if (partial(cost)) add(sub, "span", "partial", "low-tag");
+    spoken = `${dollars(toUsd(cost.credits))}${portion == null ? "" : `, ${share(portion)} of spend`}, ${plural(cost.priced_requests, "generation")}${partial(cost) ? ", partial" : ""}`;
+  } else {
+    add(sub, "span", plural(entry.requests, "request"));
+    spoken = `${unpricedLabel(cost)}, ${plural(entry.requests, "request")}`;
+  }
+  // Stacked by token type, scaled to the most expensive model.
+  const track = add(button, "span", "", "bar stacked");
+  track.setAttribute("aria-hidden", "true");
+  if (priced && top > 0) {
+    let start = 0;
+    for (const [key, , color] of COST_TYPES) {
+      const value = cost.components_usd?.[key] ?? 0;
+      if (!(value > 0)) continue;
+      const segment = tint(add(track, "span", ""), color);
+      segment.style.left = `${start / top * 100}%`;
+      segment.style.width = `${value / top * 100}%`;
+      start += value;
+    }
+  }
+  const value = add(button, "span", "", "cmp-value");
+  if (priced) {
+    add(value, "strong", dollars(toUsd(cost.credits)));
+    add(value, "span", portion == null ? `${credits(cost.credits)} credits` : `${share(portion)} of spend`);
+  } else add(value, "span", unpricedLabel(cost), "none");
+  button.setAttribute("aria-label", `${rank ? `${rank}. ` : ""}${fullName(entry.model)}: ${spoken}`);
+  button.addEventListener("click", () => selectCostModel(entry.model));
+  return item;
+}
+
+function renderCostModels() {
+  const ranking = costRanking();
+  const total = data.summary.cost?.credits;
+  const selected = selectedCostModel(ranking);
+  const list = $("cost-models");
+  const refocus = document.activeElement?.closest?.("#cost-models button")?.dataset.model;
+  list.replaceChildren();
+  text("cost-models-note", state.model ? `Filtered to ${fullName(state.model)}. Show all models to compare spend.`
+    : ranking.priced.length ? "Highest estimated cost first. Select a model to see its breakdown." : "No priced generation usage in this range.");
+  $("cost-models-all").hidden = !state.model;
+  const legendNode = $("cost-models-legend");
+  legendNode.replaceChildren();
+  legendNode.hidden = !ranking.priced.length;
+  for (const [, label, color] of COST_TYPES) {
+    const item = add(legendNode, "span", "");
+    tint(add(item, "i", "", "solid"), color);
+    item.append(label);
+  }
+  if (ranking.priced.length) add(legendNode, "span", `Total ${dollars(toUsd(total))}`, "scale");
+  const top = ranking.priced[0]?.cost.usd ?? 0;
+  ranking.priced.forEach((entry, index) => list.append(costRow(entry, index + 1, selected, total, top)));
+  if (ranking.rest.length) {
+    add(list, "li", "Not included in the total", "cost-group");
+    for (const entry of ranking.rest) list.append(costRow(entry, 0, selected, total, top));
+  }
+  if (!data.models.length) add(list, "li", state.model ? "This model has no requests in this range." : "No requests in this range.", "empty");
+  if (refocus) [...list.querySelectorAll("button[data-model]")].find((button) => button.dataset.model === refocus)?.focus();
+  renderCostDetail(data.models.find((entry) => entry.model === selected), ranking);
+}
+
+function selectCostModel(model) {
+  if (state.model) return; // A filtered report has only this model.
+  state.costModel = model;
+  saveState();
+  for (const button of $("cost-models").querySelectorAll("button[data-model]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.model === model));
+  }
+  renderCostDetail(data.models.find((entry) => entry.model === model), costRanking());
+  // When the panels stack, bring the detail into view; side by side, it is already visible.
+  const detail = $("cost-detail");
+  const list = $("cost-models").closest(".panel");
+  if (detail.getBoundingClientRect().top >= list.getBoundingClientRect().bottom - 1) detail.scrollIntoView({ block: "start" });
+}
+
+function appendPeakMinute(parent, peak) {
+  const minute = peak.minute_start;
+  const timestamp = new Date(minute).toISOString();
+  const time = add(parent, "time", minuteStampFormat.format(minute));
+  time.dateTime = timestamp;
+  time.title = timestamp;
+  if (minute < data.from || minute + MINUTE > data.to) parent.append(" · partial minute");
+}
+
+function renderCostDetail(entry, ranking) {
+  $("cost-detail-body").hidden = !entry;
+  $("cost-detail-empty").hidden = Boolean(entry);
+  if (!entry) {
+    text("cost-detail-empty", state.model ? "This model has no requests in this range." : "No models in this range.");
+    return;
+  }
+  const cost = entry.cost;
+  const priced = cost?.credits != null;
+  const info = describe(entry.model);
+  const name = tint($("cost-detail-name"), colorFor(entry.model));
+  name.replaceChildren();
+  add(name, "span", "", "swatch");
+  if (info.label) add(name, "span", info.label, `provider ${info.id}`);
+  add(name, "span", info.name, "model-name");
+  text("cost-detail-id", entry.model);
+  text("cost-detail-total", priced ? dollars(toUsd(cost.credits)) : unpricedLabel(cost));
+  $("cost-detail-total").classList.toggle("muted", !priced);
+  text("cost-detail-credits", priced ? `${credits(cost.credits)} credits${partial(cost) ? " · partial estimate" : ""}` : unpricedReason(cost));
+
+  const total = data.summary.cost?.credits;
+  const rank = ranking.priced.indexOf(entry) + 1;
+  const stats = [
+    state.model ? ["Share of spend", "—", "Filtered to this model"]
+      : ["Share of spend", priced && total > 0 ? share(cost.credits / total * 100) : "—", rank ? `#${rank} of ${count(ranking.priced.length)} priced models` : "Not ranked"],
+    ["Priced generations", count(cost?.priced_requests ?? 0), `of ${plural(entry.requests, "request")}`],
+    ["Avg per generation", priced && cost.priced_requests ? dollars(toUsd(cost.credits / cost.priced_requests)) : "—", priced ? `${credits(cost.credits / cost.priced_requests)} credits` : ""],
+    ["Input cache hit", percent(entry.input_cache_rate.percent), "Token-weighted"],
+  ];
+  const statList = $("cost-detail-stats");
+  statList.replaceChildren();
+  for (const [label, value, note] of stats) {
+    const item = add(statList, "div", "");
+    add(item, "dt", label);
+    const detail = add(item, "dd", value);
+    if (note) add(detail, "small", note);
+  }
+  const peak = entry.input_tpm_peak;
+  const peakStat = add(statList, "div", "");
+  add(peakStat, "dt", "Peak input TPM");
+  const peakValue = add(peakStat, "dd", peak ? `${count(peak.tokens)} tokens/min` : "—");
+  if (peak) appendPeakMinute(add(peakValue, "small", ""), peak);
+
+  // Each row shows the rate applied to the recorded, priced tokens.
+  const rows = $("cost-detail-rows");
+  const foot = $("cost-detail-foot");
+  rows.replaceChildren();
+  foot.replaceChildren();
+  const cell = (row, value, title) => { const node = add(row, "td", value); if (title) node.title = title; if (value === "—") node.classList.add("muted"); return node; };
+  const rateText = (spent, tokens) => tokens > 0 && spent != null ? creditFormat.format(spent / tokens * 1e6) : "—";
+  let allTokens = null;
+  for (const [key, label, color] of COST_TYPES) {
+    const tokens = cost?.tokens?.[key] ?? null;
+    const spent = cost?.components_usd?.[key] ?? null;
+    if (tokens != null) allTokens = (allTokens ?? 0) + tokens;
+    const row = add(rows, "tr", "");
+    const head = add(row, "th", "");
+    head.scope = "row";
+    tint(add(head, "span", "", "dot"), color);
+    head.append(label);
+    cell(row, compact(tokens), tokens == null ? "" : `${count(tokens)} tokens`);
+    const rate = tokens > 0 ? entry.cost_rates?.[key === "uncached_input" ? "input" : key] : null;
+    cell(row, rate == null ? "—" : creditFormat.format(rate), rate == null ? "" : `${dollars(toUsd(rate))} per 1M tokens`);
+    cell(row, dollars(spent), spent == null ? "" : `${credits(spent * data.pricing.credits_per_usd)} credits`);
+    cell(row, priced && cost.usd > 0 && spent != null ? share(spent / cost.usd * 100) : "—").classList.add("share");
+  }
+  const sum = add(foot, "tr", "");
+  const head = add(sum, "th", "Total");
+  head.scope = "row";
+  cell(sum, compact(allTokens), allTokens == null ? "" : `${count(allTokens)} priced tokens`);
+  const blended = rateText(priced ? cost.credits : null, allTokens);
+  cell(sum, blended, blended === "—" ? "" : `Blended: ${blended} credits per 1M priced tokens`);
+  cell(sum, dollars(toUsd(priced ? cost.credits : null)), priced ? `${credits(cost.credits)} credits` : "");
+  cell(sum, priced && cost.credits > 0 ? "100%" : "—").classList.add("share");
+
+  text("cost-detail-coverage", costCoverage(cost));
+
+  const perf = $("cost-detail-perf");
+  perf.replaceChildren();
+  for (const [label, value] of [["Success", percent(successRate(entry))], ["Latency P50", duration(entry.completed_latency_ms.p50)],
+    ["First token P50", duration(entry.ttft_ms.p50)], ["Speed P50", speed(entry.output_tps.p50)]]) {
+    const item = add(perf, "div", "");
+    add(item, "dt", label);
+    add(item, "dd", value);
+  }
+
+  const focus = $("cost-detail-focus");
+  focus.textContent = state.model ? "Show all models" : "Focus dashboard on this model";
+  focus.onclick = state.model ? clearModel : () => focusModel(entry.model, false);
+  text("cost-detail-hint", state.model ? "" : "Filters every chart, including cost over time.");
+}
+
 function renderTokens() {
   const summary = data.summary;
+  const peak = summary.input_tpm_peak;
+  text("input-tpm-peak", count(peak?.tokens));
+  const scope = $("input-tpm-scope");
+  scope.textContent = `${state.model ? fullName(state.model) : "All models"} · `;
+  if (peak) appendPeakMinute(scope, peak);
+  else scope.append("No reported generation input");
   const rate = summary.input_cache_rate;
   text("cache-rate", percent(rate.percent));
   $("cache-rate-bar").style.width = `${rate.percent ?? 0}%`;
@@ -850,7 +961,8 @@ function renderTokens() {
 const COLUMNS = [
   { key: "model", label: "Model", value: (entry) => entry.model },
   { key: "requests", label: "Requests", value: (entry) => entry.requests, format: count },
-  { key: "cost", label: "Est. cost", value: (entry) => entry.cost?.usd ?? null, format: usd },
+  { key: "cost", label: "Est. cost", value: (entry) => entry.cost?.usd, format: dollars },
+  { key: "input_tpm_peak", label: "Peak input TPM", value: (entry) => entry.input_tpm_peak?.tokens, format: count },
   { key: "success", label: "Success", value: successRate, format: percent },
   { key: "latency_avg", ascending: true, label: "Latency avg", value: (entry) => entry.completed_latency_ms.avg, format: duration },
   { key: "latency_p50", ascending: true, label: "Latency P50", value: (entry) => entry.completed_latency_ms.p50, format: duration },
@@ -879,31 +991,6 @@ function renderTableHead() {
     });
   }
 }
-function modelCostTitle(entry) {
-  const cost = entry.cost;
-  const coverage = costCoverage(cost, entry.requests);
-  const parts = [];
-  if (coverage.state === "unavailable") {
-    parts.push("Cost data unavailable");
-  } else if (coverage.state === "unpriced") {
-    parts.push(`Unpriced (0 / ${count(entry.requests)} requests)`);
-    if (coverage.reasons.length) parts.push(`Excluded: ${coverage.reasons.join(", ")}`);
-  } else if (cost && cost.usd != null) {
-    parts.push(`${usd(cost.usd)} (${credits(cost.credits)})`);
-    parts.push(coverage.state === "partial"
-      ? `Partial: ${count(coverage.priced)} / ${count(entry.requests)} requests priced (${partialPercent(coverage.pct)})`
-      : `Priced ${count(coverage.priced)} / ${count(entry.requests)} requests`);
-    if (coverage.reasons.length) parts.push(`Excluded: ${coverage.reasons.join(", ")}`);
-    if (cost.components_usd) {
-      parts.push(COST_COMPONENTS.map((item) => `${item.label} ${usd(cost.components_usd[item.key])}`).join(", "));
-    }
-  }
-  const rates = entry.cost_rates;
-  if (rates) {
-    parts.push(`Rates (credits/1M): input ${count(rates.input)}, output ${count(rates.output)}, cache read ${count(rates.cache_read)}, cache write ${count(rates.cache_write)}`);
-  }
-  return parts.join(" · ");
-}
 function renderTable() {
   renderTableHead();
   const column = COLUMNS.find((item) => item.key === state.table.key) || COLUMNS[1];
@@ -923,25 +1010,22 @@ function renderTable() {
       const cell = add(row, "td", "");
       cell.dataset.key = item.key;
       if (item.key === "model") { cell.append(modelButton(entry.model)); continue; }
-      if (item.key === "cost") {
-        cell.title = modelCostTitle(entry);
-        const value = item.value(entry);
-        if (value == null) {
-          cell.textContent = "—";
-          cell.classList.add("muted");
-        } else {
-          const coverage = costCoverage(entry.cost, entry.requests);
-          const wrap = add(cell, "div", "", "cost-cell");
-          add(wrap, "span", usd(value), "cost-cell-main");
-          add(wrap, "span", coverage.state === "partial"
-            ? `${credits(entry.cost.credits, true)} · ${partialPercent(coverage.pct)} priced`
-            : credits(entry.cost.credits, true), coverage.state === "partial" ? "cost-cell-sub partial" : "cost-cell-sub");
-        }
-        continue;
-      }
       const value = item.value(entry);
       cell.textContent = item.format(value);
       if (value == null) cell.classList.add("muted");
+      if (item.key === "cost") {
+        cell.title = costCoverage(entry.cost);
+        if (value == null && entry.cost?.unpriced_requests) cell.textContent = "Unpriced";
+        else if (value == null && unusable(entry.cost)) cell.textContent = "No usable data";
+        if (value != null) {
+          const detail = add(cell, "small", `${credits(entry.cost.credits)} credits`, "cell-detail");
+          if (partial(entry.cost)) detail.append(" · partial");
+          for (const [key, label] of COST_TYPES) {
+            cell.title += `\n${label}: ${dollars(entry.cost.components_usd[key])}`;
+          }
+        }
+      }
+      if (item.key === "input_tpm_peak" && entry.input_tpm_peak) appendPeakMinute(add(cell, "small", "", "cell-detail"), entry.input_tpm_peak);
       if (item.token) cell.title = `Reported on ${count(entry.usage[item.token].reported)} / ${count(entry.requests)} requests`;
     }
   }
@@ -983,11 +1067,12 @@ function render(report) {
   for (const entry of data.models) colorFor(entry.model);
   renderContext();
   renderKpis();
-  renderCost();
   renderCompare();
   renderModelChart();
   renderTraffic();
   renderTokens();
+  renderCost();
+  renderCostModels();
   renderTable();
   const notices = [];
   if (data.truncated) notices.push("This report includes only the newest 100,000 matching requests.");
@@ -1024,6 +1109,7 @@ async function refresh({ quiet = false } = {}) {
     if (!quiet) text("updated", "Refreshing…");
     $("analytics").setAttribute("aria-busy", "true");
     const response = await fetch(`/dashboard/api/metrics?${params}`, { signal: controller.signal, cache: "no-store" });
+    if (pending !== controller) return;
     // The session cookie expired or was revoked (for example after a password change).
     if (response.status === 401) {
       location.assign("/dashboard/login");
@@ -1048,11 +1134,17 @@ async function refresh({ quiet = false } = {}) {
     }
   }
 }
-function focusModel(model) {
+function focusModel(model, scroll = true) {
   state.model = model;
   state.hidden.clear();
   refresh();
-  if (window.scrollY > $("models-section").offsetTop) $("main").scrollIntoView({ behavior: "smooth" });
+  if (scroll && window.scrollY > $("models-section").offsetTop) $("main").scrollIntoView({ behavior: "smooth" });
+}
+function clearModel() {
+  if (state.model) state.costModel = state.model;
+  state.model = "";
+  state.hidden.clear();
+  refresh();
 }
 
 /* Controls */
@@ -1096,8 +1188,12 @@ $("custom-range").addEventListener("submit", (event) => {
   Object.assign(state, { range: "custom", from, to });
   refresh();
 });
-$("model").addEventListener("change", (event) => { state.model = event.target.value; state.hidden.clear(); refresh(); });
-$("clear-model").addEventListener("click", () => { state.model = ""; refresh(); });
+$("model").addEventListener("change", (event) => {
+  if (event.target.value) focusModel(event.target.value, false);
+  else clearModel();
+});
+$("clear-model").addEventListener("click", clearModel);
+$("cost-models-all").addEventListener("click", clearModel);
 $("step").addEventListener("change", (event) => { state.step = event.target.value; refresh(); });
 $("compare-sort").addEventListener("change", (event) => { state.sort = event.target.value; saveState(); if (data) renderCompare(); });
 $("refresh").addEventListener("click", () => refresh());
