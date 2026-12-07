@@ -73,27 +73,34 @@ test("buckets requests and keeps token coverage, latency and results per window"
   assert.equal(data.models.length, 1);
 });
 
-test("cost totals use per-request model rates across outcomes, models and time buckets", () => {
+test("estimates only successful generations and keeps their priced tokens separate from usage", () => {
   const usage = { input: 1_000_000, output: 100_000, input_cache_read: 600_000, input_cache_write: 200_000 };
   const result = report({ from: 0, to: 30, step: 10 }, [
     sample(1, "gpt-6.2-sol", { ...usage, reasoning: 40_000, endpoint: "responses" }),
-    sample(11, "gemini-4-neon", { ...usage, outcome: "incomplete", endpoint: "gemini" }),
+    sample(11, "gemini-4-carbon", { ...usage, endpoint: "gemini" }),
     sample(12, "other", usage),
     sample(13, "gpt-6.2-sol", { ...usage, input: 10 }),
-    sample(14, "gpt-6.2-sol", { status: 504, outcome: "timeout" }),
+    sample(14, "gpt-6.2-sol", { ...usage, status: 504, outcome: "timeout" }),
+    sample(15, "gemini-4-carbon", { ...usage, outcome: "stream_error", endpoint: "openai" }),
+    sample(16, "gemini-4-carbon", { ...usage, endpoint: "gemini/countTokens" }),
+    sample(17, "gemini-4-carbon", { ...usage, status: 302 }),
+    sample(18, "gpt-6.2-sol"),
   ]);
   assert.deepEqual(result.summary.cost, {
-    credits: 415,
-    usd: 4.15,
-    components_usd: { uncached_input: 1, output: 2.5, cache_read: 0.15, cache_write: 0.5 },
+    credits: 488,
+    usd: 4.88,
+    components_usd: { uncached_input: 1.2, output: 3, cache_read: 0.18, cache_write: 0.5 },
+    tokens: { uncached_input: 400_000, output: 200_000, cache_read: 1_200_000, cache_write: 400_000 },
     priced_requests: 2, missing_usage_requests: 1, unpriced_requests: 1, invalid_usage_requests: 1,
   });
   assert.deepEqual(result.models.map(({ model, cost }) => [model, cost.usd]), [
-    ["gpt-6.2-sol", 1.96], ["gemini-4-neon", 2.19], ["other", null],
+    ["gemini-4-carbon", 2.92], ["gpt-6.2-sol", 1.96], ["other", null],
   ]);
   assert.deepEqual(result.trend.map(({ cost }) => [cost.usd, cost.priced_requests]), [
-    [1.96, 1], [2.19, 1], [null, 0],
+    [1.96, 1], [2.92, 1], [null, 0],
   ]);
+  assert.equal(result.models[0].usage.output.tokens, 400_000);
+  assert.equal(result.models[0].cost.tokens?.output, 100_000);
 });
 
 test("all-zero placeholders remain unknown, but measured zero-rate usage costs zero", () => {
@@ -105,8 +112,41 @@ test("all-zero placeholders remain unknown, but measured zero-rate usage costs z
     sample(21, "gemini-4-neon", { ...zeroUsage, input: 100, input_cache_write: 100, reasoning: 0 }),
   ]);
   assert.deepEqual(result.trend.map(({ cost }) => cost.usd), [null, null, 0]);
-  assert.equal(result.summary.cost.missing_usage_requests, 3);
+  assert.equal(result.summary.cost.missing_usage_requests, 2);
   assert.equal(result.summary.cost.priced_requests, 1);
+});
+
+test("peak input uses clock minutes, respects the window and resolves ties to the earliest minute", () => {
+  const window = { from: 50_000, to: 159_000, step: 20_000 };
+  const samples = [
+    sample(49_999, "a", { input: 500 }),
+    sample(50_000, "a", { input: 50, input_cache_read: 35, input_cache_write: 10 }),
+    sample(59_999, "b", { input: 25, outcome: "stream_error" }),
+    sample(60_000, "a", { input: 20 }),
+    sample(89_000, "b", { input: 55 }),
+    sample(100_000, "b", { input: -5 }),
+    sample(121_000, "a", { input: 35 }),
+    sample(158_000, "a", { input: 35 }),
+    sample(158_000, "a", { input: 100, endpoint: "gemini/countTokens" }),
+    sample(158_000, "c"),
+    sample(158_000, "d", { input: 0, output: 5, input_cache_read: 0, input_cache_write: 0 }),
+    sample(158_000, "legacy", { input: 0, output: 0, input_cache_read: 0, input_cache_write: 0 }),
+    sample(159_000, "b", { input: 500 }),
+  ];
+  const result = report(window, samples);
+  assert.equal(result.summary.requests, 11);
+  assert.deepEqual(result.summary.input_tpm_peak, { tokens: 75, minute_start: 0 });
+  const byModel = Object.fromEntries(result.models.map((row) => [row.model, row.input_tpm_peak]));
+  assert.deepEqual(byModel, {
+    a: { tokens: 70, minute_start: 120_000 },
+    b: { tokens: 55, minute_start: 60_000 },
+    c: null,
+    d: { tokens: 0, minute_start: 120_000 },
+    legacy: null,
+  });
+  const a = report({ ...window, model: "a" }, samples.filter((row) => row.model === "a"));
+  assert.deepEqual(a.summary.input_tpm_peak, byModel.a);
+  assert.equal(report(window, []).summary.input_tpm_peak, null);
 });
 
 test("averages preserve fractional values; percentiles use nearest rank", () => {
@@ -292,6 +332,7 @@ test("reports only the newest ROW_LIMIT requests and flags truncation", () => {
   assert.equal(data.summary.requests, ROW_LIMIT);
   assert.equal(data.summary.cost.priced_requests, ROW_LIMIT);
   assert.equal(data.summary.cost.usd, 20);
+  assert.deepEqual(data.summary.input_tpm_peak, { tokens: ROW_LIMIT * 100, minute_start: 0 });
   assert.equal(data.dropped_since_start, 3);
   assert.deepEqual(data.available_models, [model]);
   assert.equal(report({ from: 0, to: 10, step: 10 }, [sample(5, "a")]).truncated, false);

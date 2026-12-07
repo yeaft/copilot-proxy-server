@@ -2,9 +2,10 @@
  * Dashboard analytics report, based on llm-proxy's `src/metrics.rs` report.
  * Copilot cost estimates extend the shared shape. The caller supplies rows newest first.
  */
-import { CREDITS_PER_USD, CostAccumulator, estimateRequestCost, modelCostRates, type CostSummary } from "./pricing.js";
+import { CREDITS_PER_USD, CostAccumulator, estimateRequestCost, isZeroUsagePlaceholder, modelCostRates, type CostSummary } from "./pricing.js";
 
 const DAY_MS = 86_400_000;
+const MINUTE_MS = 60_000;
 const MAX_WINDOW_MS = 31 * DAY_MS;
 const LATEST_VALID_MS = 8_640_000_000_000_000;
 export const ROW_LIMIT = 100_000;
@@ -15,6 +16,11 @@ const MIN_STEP_MS = 1_000;
 const BREAKDOWN_LIMIT = 50;
 /** Per-model time series are reported for the busiest models only, to bound the payload. */
 const MODEL_TREND_LIMIT = 8;
+// Usage logs currently store only generation requests, under these labels.
+const GENERATION_ENDPOINTS = new Set([
+  "openai", "anthropic", "responses", "gemini",
+  "deepseek-chat-completions", "deepseek-messages", "deepseek-responses",
+]);
 
 /** One stored request. Token fields are null when the upstream did not report usage. */
 export interface MetricSample {
@@ -274,6 +280,39 @@ interface Summary extends Point {
 
 type ModelRates = ReturnType<typeof modelCostRates>;
 
+interface InputTpmPeak {
+  tokens: number;
+  minute_start: number;
+}
+
+/** Rows are newest first. Keep only one running sum; ties go to the earliest minute. */
+class PeakInput {
+  private minute: number | null = null;
+  private tokens = 0n;
+  private peakMinute: number | null = null;
+  private peakTokens = 0n;
+
+  add(timestamp: number, input: number | null): void {
+    if (input === null || !Number.isSafeInteger(input) || input < 0) return;
+    const minute = Math.floor(timestamp / MINUTE_MS) * MINUTE_MS;
+    if (minute !== this.minute) {
+      this.minute = minute;
+      this.tokens = 0n;
+    }
+    this.tokens += BigInt(input);
+    if (this.tokens >= this.peakTokens) {
+      this.peakTokens = this.tokens;
+      this.peakMinute = minute;
+    }
+  }
+
+  finish(): InputTpmPeak | null {
+    return this.peakMinute === null ? null : { tokens: Number(this.peakTokens), minute_start: this.peakMinute };
+  }
+}
+
+type WindowSummary = Summary & { input_tpm_peak: InputTpmPeak | null };
+
 class Accumulator {
   readonly performance = new Performance();
   private cost = new CostAccumulator();
@@ -288,7 +327,7 @@ class Accumulator {
     return this.performance.requests;
   }
 
-  add(item: Observation, usage: Usage, cost: ReturnType<typeof estimateRequestCost>): void {
+  add(item: Observation, usage: Usage, cost: ReturnType<typeof estimateRequestCost> | null): void {
     this.performance.add(item);
     this.cost.add(cost);
     for (const key of TOKEN_KEYS) {
@@ -324,8 +363,8 @@ export interface MetricsReport {
   to: number;
   step: number;
   pricing: { credits_per_usd: number };
-  summary: Summary;
-  models: Array<{ model: string; cost_rates: ModelRates } & Summary>;
+  summary: WindowSummary;
+  models: Array<{ model: string; cost_rates: ModelRates } & WindowSummary>;
   available_models: Array<string>;
   model_list_truncated: boolean;
   results: Array<Share>;
@@ -351,8 +390,10 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
   for (let start = from; start < to; start += step) timeline.push(new Accumulator());
 
   const total = new Accumulator();
+  const peak = new PeakInput();
   const grouped = new Map<string, {
     summary: Accumulator;
+    peak: PeakInput;
     costRates: ModelRates;
     observations: Array<{ bucket: number } & Observation>;
   }>();
@@ -361,9 +402,9 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
   const truncated = input.samples.length > ROW_LIMIT;
 
   for (const sample of input.samples.slice(0, ROW_LIMIT)) {
+    // The final bucket may be shorter than `step`.
+    if (!(sample.ts >= from && sample.ts < to)) continue;
     const bucket = Math.floor((sample.ts - from) / step);
-    // Defensive: the query bounds the window, but never index outside the timeline.
-    if (bucket < 0 || bucket >= timeline.length) continue;
     const item: Observation = {
       error: !(sample.status >= 200 && sample.status < 400) || !(sample.outcome === "ok" || sample.outcome === "success"),
       duration: sample.duration_ms,
@@ -377,10 +418,15 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
     endpoints.set(sample.endpoint, (endpoints.get(sample.endpoint) ?? 0) + 1);
     let group = grouped.get(sample.model);
     if (!group) {
-      group = { summary: new Accumulator(), costRates: modelCostRates(sample.model), observations: [] };
+      group = { summary: new Accumulator(), peak: new PeakInput(), costRates: modelCostRates(sample.model), observations: [] };
       grouped.set(sample.model, group);
     }
-    const cost = estimateRequestCost(group.costRates, usage);
+    const generationEndpoint = GENERATION_ENDPOINTS.has(sample.endpoint);
+    if (generationEndpoint && !isZeroUsagePlaceholder(usage)) {
+      peak.add(sample.ts, usage.input);
+      group.peak.add(sample.ts, usage.input);
+    }
+    const cost = generationEndpoint && !item.error && sample.status < 300 ? estimateRequestCost(group.costRates, usage) : null;
     total.add(item, usage, cost);
     timeline[bucket].add(item, usage, cost);
     group.summary.add(item, usage, cost);
@@ -396,10 +442,11 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
     to,
     step,
     pricing: { credits_per_usd: CREDITS_PER_USD },
-    summary: total.finish(),
+    summary: { ...total.finish(), input_tpm_peak: peak.finish() },
     models: ranked.slice(0, MODEL_LIMIT).map(([model, group]) => ({
       model,
       cost_rates: group.costRates,
+      input_tpm_peak: group.peak.finish(),
       ...group.summary.finish(),
     })),
     available_models: input.availableModels,

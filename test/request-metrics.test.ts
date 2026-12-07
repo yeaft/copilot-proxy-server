@@ -266,10 +266,10 @@ test("native /v1/responses streams record usage, reasoning and incomplete respon
   const window = resolveMetricsWindow({}, Date.now() + 1_000);
   const samples = readMetricSamples(window, ROW_LIMIT, MODEL_LIMIT);
   const report = buildMetricsReport(window, { ...samples, droppedSinceStart: 0 });
-  assert.equal(report.summary.cost.priced_requests, 2);
-  assert.equal(report.summary.cost.usd, 0.0000329);
+  assert.equal(report.summary.cost.priced_requests, 1);
+  assert.equal(report.summary.cost.usd, 0.00001645);
   assert.deepEqual(report.summary.cost.components_usd, {
-    uncached_input: 0.0000016, output: 0.00003, cache_read: 0.0000008, cache_write: 0.0000005,
+    uncached_input: 0.0000008, output: 0.000015, cache_read: 0.0000004, cache_write: 0.00000025,
   });
 });
 

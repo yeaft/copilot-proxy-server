@@ -12,8 +12,8 @@ interface CostRates {
 const MODEL_RATES = new Map<string, CostRates>();
 for (const [model, input, output, cache_read, cache_write] of [
   ["gemini-3.8-flash", 75, 375, 7.5, 0],
-  ["gemini-4-argon", 200, 1_000, 10, 0],
-  ["gemini-4-carbon", 200, 1_000, 10, 0],
+  ["gemini-4-argon", 400, 2_000, 20, 0],
+  ["gemini-4-carbon", 400, 2_000, 20, 0],
   ["gemini-4-hydrogen", 150, 750, 7.5, 0],
   ["gemini-4-neon", 300, 1_500, 15, 0],
   ["gpt-5.3-codex", 175, 1_400, 17.5, 0],
@@ -49,31 +49,47 @@ interface CostUsage {
   input_cache_write: number | null;
 }
 
+/** Older rows cannot distinguish four stored zeros from missing usage. */
+export function isZeroUsagePlaceholder(usage: CostUsage): boolean {
+  const { input, output, input_cache_read, input_cache_write } = usage;
+  return input === 0 && output === 0 && input_cache_read === 0 && input_cache_write === 0;
+}
+
 type Components<T> = { uncached_input: T; output: T; cache_read: T; cache_write: T };
+const COST_KEYS = ["uncached_input", "output", "cache_read", "cache_write"] as const;
+const emptyComponents = (): Components<bigint> => ({ uncached_input: 0n, output: 0n, cache_read: 0n, cache_write: 0n });
 // One unit is 0.5 microcredit (5 nano-USD). All configured rates are multiples
 // of half a credit per million tokens; use integer arithmetic until serialization.
 const UNITS_PER_CREDIT = 2_000_000;
 const UNITS_PER_USD = UNITS_PER_CREDIT * CREDITS_PER_USD;
-const charge = (tokens: number, rate: number) => BigInt(tokens) * BigInt(rate * 2);
+const charge = (tokens: bigint, rate: number) => tokens * BigInt(rate * 2);
 
 type Exclusion = "missing_usage_requests" | "unpriced_requests" | "invalid_usage_requests";
-type RequestCost = Components<bigint> | Exclusion;
+type RequestCost = { units: Components<bigint>; tokens: Components<bigint> } | Exclusion;
 
 export function estimateRequestCost(rates: CostRates | null, usage: CostUsage): RequestCost {
   const { input, output, input_cache_read: read, input_cache_write: write } = usage;
   if (input === null || output === null || read === null || write === null) return "missing_usage_requests";
-  // The stored row cannot distinguish an all-zero placeholder from empty usage.
-  if (input === 0 && output === 0 && read === 0 && write === 0) return "missing_usage_requests";
+  if (isZeroUsagePlaceholder(usage)) return "missing_usage_requests";
   if (!rates) return "unpriced_requests";
   if (![input, output, read, write].every((tokens) => Number.isSafeInteger(tokens) && tokens >= 0)
       || read > input || write > input - read) return "invalid_usage_requests";
 
   // Both cache categories are already included in input; reasoning is already included in output.
+  const tokens = {
+    uncached_input: BigInt(input - read - write),
+    output: BigInt(output),
+    cache_read: BigInt(read),
+    cache_write: BigInt(write),
+  };
   return {
-    uncached_input: charge(input - read - write, rates.input),
-    output: charge(output, rates.output),
-    cache_read: charge(read, rates.cache_read),
-    cache_write: charge(write, rates.cache_write),
+    tokens,
+    units: {
+      uncached_input: charge(tokens.uncached_input, rates.input),
+      output: charge(tokens.output, rates.output),
+      cache_read: charge(tokens.cache_read, rates.cache_read),
+      cache_write: charge(tokens.cache_write, rates.cache_write),
+    },
   };
 }
 
@@ -81,26 +97,30 @@ export interface CostSummary extends Record<Exclusion | "priced_requests", numbe
   credits: number | null;
   usd: number | null;
   components_usd: Components<number> | null;
+  /** Only tokens included in the estimate; cached input is not counted twice. */
+  tokens: Components<number> | null;
 }
 
 export class CostAccumulator {
-  private components: Components<bigint> = { uncached_input: 0n, output: 0n, cache_read: 0n, cache_write: 0n };
+  private components = emptyComponents();
+  private tokens = emptyComponents();
   private counts = { priced_requests: 0, missing_usage_requests: 0, unpriced_requests: 0, invalid_usage_requests: 0 };
 
-  add(cost: RequestCost): void {
+  add(cost: RequestCost | null): void {
+    if (cost === null) return; // Not a successful generation.
     if (typeof cost === "string") {
       this.counts[cost]++;
       return;
     }
     this.counts.priced_requests++;
-    this.components.uncached_input += cost.uncached_input;
-    this.components.output += cost.output;
-    this.components.cache_read += cost.cache_read;
-    this.components.cache_write += cost.cache_write;
+    for (const key of COST_KEYS) {
+      this.components[key] += cost.units[key];
+      this.tokens[key] += cost.tokens[key];
+    }
   }
 
   finish(): CostSummary {
-    if (!this.counts.priced_requests) return { ...this.counts, credits: null, usd: null, components_usd: null };
+    if (!this.counts.priced_requests) return { ...this.counts, credits: null, usd: null, components_usd: null, tokens: null };
     const { uncached_input, output, cache_read, cache_write } = this.components;
     const units = Number(uncached_input + output + cache_read + cache_write);
     return {
@@ -112,6 +132,12 @@ export class CostAccumulator {
         output: Number(output) / UNITS_PER_USD,
         cache_read: Number(cache_read) / UNITS_PER_USD,
         cache_write: Number(cache_write) / UNITS_PER_USD,
+      },
+      tokens: {
+        uncached_input: Number(this.tokens.uncached_input),
+        output: Number(this.tokens.output),
+        cache_read: Number(this.tokens.cache_read),
+        cache_write: Number(this.tokens.cache_write),
       },
     };
   }

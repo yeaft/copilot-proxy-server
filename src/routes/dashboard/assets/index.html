@@ -17,7 +17,7 @@
         <span class="brand-text"><strong>Copilot Proxy</strong><span>Analytics</span></span>
       </a>
       <nav class="jump" aria-label="Dashboard sections">
-        <a href="#cost-section">Cost</a><a href="#models-section">Models</a><a href="#traffic-section">Traffic</a><a href="#tokens-section">Tokens</a><a href="#details-section">Details</a>
+        <a href="#models-section">Models</a><a href="#cost-section">Costs</a><a href="#traffic-section">Traffic</a><a href="#tokens-section">Tokens</a><a href="#details-section">Details</a>
       </nav>
       <div class="segmented range" id="range" role="group" aria-label="Time range">
         <button type="button" data-value="1" aria-pressed="false" title="Last hour">1H</button>
@@ -66,58 +66,6 @@
         <article class="kpi"><h3>Tokens</h3><strong id="tokens-total">—</strong><p id="tokens-detail">&nbsp;</p><svg class="spark violet" id="spark-tokens" aria-hidden="true"></svg></article>
       </section>
 
-      <section id="cost-section" class="section" aria-labelledby="cost-heading">
-        <div class="section-head">
-          <div>
-            <h2 id="cost-heading">Estimated cost</h2>
-            <p>Estimated Copilot usage cost including cache reads and writes.</p>
-          </div>
-          <span id="cost-rate-badge" class="badge">100 credits = $1 USD</span>
-        </div>
-        <div class="split reverse">
-          <div class="stack">
-            <article class="panel cost-card">
-              <div class="cost-card-head">
-                <h3 id="cost-total-heading">Total estimated cost</h3>
-                <span id="cost-coverage-badge" class="coverage-badge" hidden></span>
-              </div>
-              <div class="cost-primary">
-                <strong id="cost-usd">—</strong>
-                <span id="cost-credits" class="cost-credits">—</span>
-              </div>
-              <div class="meter cost-meter" aria-hidden="true"><span id="cost-coverage-bar"></span></div>
-              <p id="cost-coverage-detail" class="cost-coverage-detail">&nbsp;</p>
-              <p id="cost-exclusion-detail" class="cost-exclusion-detail" hidden></p>
-              <p id="cost-limit" class="cost-exclusion-detail" hidden></p>
-              <p class="panel-note">Coverage counts requests with an estimate, not verified billing records. Older logs may store missing input, output, or cache counts as zero.</p>
-            </article>
-            <article class="panel side-panel">
-              <div class="cost-components-head">
-                <h3>Cost breakdown</h3>
-                <span id="cost-components-note" class="cost-components-note"></span>
-              </div>
-              <div id="cost-mix-bar" class="cost-mix-bar" role="img" aria-label="Cost breakdown by component"></div>
-              <ul id="cost-components" class="cost-components" aria-label="Estimated cost components"></ul>
-            </article>
-          </div>
-          <article class="panel chart-panel cost-chart-panel">
-            <div class="panel-head">
-              <div>
-                <h3>Estimated cost over time</h3>
-                <p id="cost-chart-note">Stacked by pricing component per bucket (USD).</p>
-              </div>
-            </div>
-            <div id="cost-legend" class="legend"></div>
-            <div class="chart">
-              <svg id="cost-chart" role="group" aria-label="Estimated cost over time"></svg>
-              <div id="cost-tooltip" class="tooltip" hidden></div>
-              <p id="cost-empty" class="chart-empty" hidden>No priced requests in this range.</p>
-            </div>
-            <p class="panel-note cost-disclaimer">Historical estimates use current rates. Cache reads or writes missing from the stored breakdown are assumed to be zero; older records may omit them. These estimates are not a billing invoice.</p>
-          </article>
-        </div>
-      </section>
-
       <section id="models-section" class="section" aria-labelledby="models-heading">
         <div class="section-head">
           <div><h2 id="models-heading">Model performance</h2><p id="compare-note">How each upstream model performs in this range.</p></div>
@@ -153,6 +101,55 @@
         </article>
       </section>
 
+      <section id="cost-section" class="section" aria-labelledby="cost-heading">
+        <div class="section-head"><div><h2 id="cost-heading">Estimated cost</h2><p>Current Copilot rates applied to recorded, successful generations, including historical usage. Not an invoice.</p></div><span class="badge" id="cost-exchange">&nbsp;</span></div>
+        <div class="split reverse">
+          <article class="panel side-panel cost-card">
+            <h3>Selected range</h3><div class="cost-total" id="cost-total">—</div><p class="panel-note" id="cost-credits">&nbsp;</p>
+            <ul id="cost-breakdown" class="token-stats" aria-label="Cost by token type"></ul>
+            <p class="panel-note" id="cost-coverage">&nbsp;</p>
+          </article>
+          <article class="panel chart-panel">
+            <div class="panel-head"><div><h3>Cost over time</h3><p>Priced usage only. Each bar splits spend by token type.</p></div></div>
+            <div id="cost-legend" class="legend"></div>
+            <div class="chart"><svg id="cost-chart" role="group" aria-label="Estimated cost over time"></svg><div id="cost-tooltip" class="tooltip" hidden></div><p id="cost-empty" class="chart-empty" hidden></p></div>
+          </article>
+        </div>
+        <div class="cost-models">
+          <article class="panel compare-panel">
+            <div class="panel-head">
+              <div><h3 id="cost-models-heading">Spend by model</h3><p id="cost-models-note">&nbsp;</p></div>
+              <button type="button" id="cost-models-all" class="link-button" hidden>Show all models</button>
+            </div>
+            <div id="cost-models-legend" class="compare-legend"></div>
+            <ol id="cost-models" class="compare-list cost-models-list" aria-labelledby="cost-models-heading"></ol>
+          </article>
+          <article id="cost-detail" class="panel side-panel cost-detail" aria-labelledby="cost-detail-name">
+            <p id="cost-detail-empty" class="empty-note">No models in this range.</p>
+            <div id="cost-detail-body" hidden>
+              <span class="eyebrow">Model detail</span>
+              <h3 id="cost-detail-name" tabindex="-1"></h3>
+              <p id="cost-detail-id" class="detail-id"></p>
+              <div class="cost-total" id="cost-detail-total">—</div>
+              <p class="panel-note" id="cost-detail-credits">&nbsp;</p>
+              <dl id="cost-detail-stats" class="detail-stats"></dl>
+              <h4 class="detail-sub" id="cost-detail-table-heading">Cost by token type</h4>
+              <div class="detail-table-wrap">
+                <table class="detail-table" aria-labelledby="cost-detail-table-heading">
+                  <thead><tr><th scope="col">Type</th><th scope="col">Tokens</th><th scope="col" title="Credits per million tokens">Rate<small>credits / 1M</small></th><th scope="col">Cost</th><th scope="col" class="share">Share</th></tr></thead>
+                  <tbody id="cost-detail-rows"></tbody>
+                  <tfoot id="cost-detail-foot"></tfoot>
+                </table>
+              </div>
+              <p class="panel-note" id="cost-detail-coverage">&nbsp;</p>
+              <h4 class="detail-sub" id="cost-detail-perf-heading">Performance</h4>
+              <dl id="cost-detail-perf" class="detail-perf" aria-labelledby="cost-detail-perf-heading"></dl>
+              <div class="detail-actions"><button type="button" id="cost-detail-focus" class="secondary"></button><span id="cost-detail-hint" class="panel-note"></span></div>
+            </div>
+          </article>
+        </div>
+      </section>
+
       <section id="traffic-section" class="section" aria-labelledby="traffic-heading">
         <div class="section-head"><div><h2 id="traffic-heading">Traffic</h2><p>Request volume by model, outcomes, and endpoints.</p></div></div>
         <div class="split">
@@ -172,6 +169,12 @@
         <div class="section-head"><div><h2 id="tokens-heading">Token usage</h2><p>Cache reads and writes are part of input, not extra tokens.</p></div></div>
         <div class="split reverse">
           <div class="stack">
+            <article class="panel side-panel peak-card" aria-labelledby="input-tpm-heading">
+              <h3 id="input-tpm-heading">Peak input TPM</h3>
+              <p class="peak-value"><strong id="input-tpm-peak">—</strong> <span>tokens/min</span></p>
+              <p id="input-tpm-scope" class="panel-note"></p>
+              <p class="panel-note">Largest total in one clock minute, based on when generation requests were recorded (at completion). Includes cache reads and writes.</p>
+            </article>
             <article class="panel cache-card"><h3>Input cache hit rate</h3><strong id="cache-rate">—</strong><div class="meter" aria-hidden="true"><span id="cache-rate-bar"></span></div><p id="cache-rate-detail">&nbsp;</p></article>
             <article class="panel side-panel"><ul id="tokens" class="token-stats" aria-label="Token totals"></ul><p id="tokens-note" class="panel-note" hidden></p></article>
           </div>
@@ -199,7 +202,7 @@
         <div class="panel table-panel"><div class="table-scroll" tabindex="0" role="region" aria-label="Per-model analytics table"><table><thead><tr id="models-head"></tr></thead><tbody id="models"></tbody></table></div></div>
       </section>
     </div>
-    <footer><span>Copilot Proxy · analytics</span><span>Metadata only — no prompts or responses are stored. <b>—</b> means unreported, not zero.</span></footer>
+    <footer><span>Copilot Proxy · local analytics</span><span>Metadata only — no prompts or responses are stored. <b>—</b> means unreported, not zero.</span></footer>
   </main>
 </body>
 </html>

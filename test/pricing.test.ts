@@ -19,8 +19,8 @@ function estimate(model: string, tokens = usage) {
 // Snapshot the operator-supplied rates independently of the lookup implementation.
 const pickerRates = [
   ["Gemini 3.8 Flash", 75, 375, 7.5, 0],
-  ["Gemini 4 Argon", 200, 1_000, 10, 0],
-  ["Gemini 4 Carbon", 200, 1_000, 10, 0],
+  ["Gemini 4 Argon", 400, 2_000, 20, 0],
+  ["Gemini 4 Carbon", 400, 2_000, 20, 0],
   ["Gemini 4 Hydrogen", 150, 750, 7.5, 0],
   ["Gemini 4 Neon", 300, 1_500, 15, 0],
   ["GPT-5.3-Codex", 175, 1_400, 17.5, 0],
@@ -59,6 +59,7 @@ for (const [display, input, output, cache_read, cache_write] of pickerRates) {
 test("charges each token once, with a separate write rate including when it is zero", () => {
   assert.deepEqual(estimate("gpt-6.2-sol"), {
     credits: 196, usd: 1.96, components_usd: { uncached_input: 0.4, output: 1, cache_read: 0.06, cache_write: 0.5 },
+    tokens: { uncached_input: 200_000, output: 100_000, cache_read: 600_000, cache_write: 200_000 },
     priced_requests: 1, missing_usage_requests: 0, unpriced_requests: 0, invalid_usage_requests: 0,
   });
   assert.deepEqual(estimate("gemini-4-neon").components_usd, {
@@ -74,7 +75,7 @@ test("charges each token once, with a separate write rate including when it is z
 
 test("unknown rate, missing usage, and invalid splits are distinct from a legitimate zero", () => {
   const rates = modelCostRates("gpt-6.2-sol");
-  for (const model of ["gpt-6.2-sol-fast", "gpt-6-luna-decisions", "deepseek-flash", "__proto__", "gpt-5.5"]) {
+  for (const model of ["gpt-6.2-sol-fast", "gpt-6-luna-decisions", "deepseek-flash", "__proto__", "gpt-5.5", "MAI-Experimental (Internal) (Preview)"]) {
     const result = estimate(model);
     assert.equal(result.usd, null);
     assert.equal(result.unpriced_requests, 1);
