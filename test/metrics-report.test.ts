@@ -129,11 +129,12 @@ test("peak input uses clock minutes, respects the window and resolves ties to th
     sample(158_000, "a", { input: 35 }),
     sample(158_000, "a", { input: 100, endpoint: "gemini/countTokens" }),
     sample(158_000, "c"),
-    sample(158_000, "d", { input: 0 }),
+    sample(158_000, "d", { input: 0, output: 5, input_cache_read: 0, input_cache_write: 0 }),
+    sample(158_000, "legacy", { input: 0, output: 0, input_cache_read: 0, input_cache_write: 0 }),
     sample(159_000, "b", { input: 500 }),
   ];
   const result = report(window, samples);
-  assert.equal(result.summary.requests, 10);
+  assert.equal(result.summary.requests, 11);
   assert.deepEqual(result.summary.input_tpm_peak, { tokens: 75, minute_start: 0 });
   const byModel = Object.fromEntries(result.models.map((row) => [row.model, row.input_tpm_peak]));
   assert.deepEqual(byModel, {
@@ -141,6 +142,7 @@ test("peak input uses clock minutes, respects the window and resolves ties to th
     b: { tokens: 55, minute_start: 60_000 },
     c: null,
     d: { tokens: 0, minute_start: 120_000 },
+    legacy: null,
   });
   const a = report({ ...window, model: "a" }, samples.filter((row) => row.model === "a"));
   assert.deepEqual(a.summary.input_tpm_peak, byModel.a);

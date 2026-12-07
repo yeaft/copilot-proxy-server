@@ -703,9 +703,12 @@ function selectedCostModel(ranking) {
 }
 const unusable = (cost) => (cost?.missing_usage_requests ?? 0) + (cost?.invalid_usage_requests ?? 0);
 const unpricedLabel = (cost) => cost?.unpriced_requests ? "Unpriced" : unusable(cost) ? "No usable usage" : "No generations";
-const unpricedReason = (cost) => cost?.unpriced_requests ? "This model has no rate in the pricing table."
-  : unusable(cost) ? "Its successful generations did not report usable token counts."
-    : "No successful generation requests in this range.";
+function unpricedReason(entry) {
+  const { cost, cost_rates: rates } = entry;
+  const noRate = "This model has no rate in the pricing table.";
+  if (!unusable(cost)) return cost?.unpriced_requests ? noRate : "No successful generation requests in this range.";
+  return `Its successful generations did not report usable token counts.${rates ? "" : ` ${noRate}`}`;
+}
 const partial = (cost) => cost?.credits != null && (cost.unpriced_requests > 0 || unusable(cost) > 0);
 
 function costRow(entry, rank, selected, total, top) {
@@ -758,7 +761,7 @@ function costRow(entry, rank, selected, total, top) {
     add(value, "span", portion == null ? `${credits(cost.credits)} credits` : `${share(portion)} of spend`);
   } else add(value, "span", unpricedLabel(cost), "none");
   button.setAttribute("aria-label", `${rank ? `${rank}. ` : ""}${fullName(entry.model)}: ${spoken}`);
-  button.addEventListener("click", () => selectCostModel(entry.model));
+  button.addEventListener("click", (event) => selectCostModel(entry.model, event.detail === 0));
   return item;
 }
 
@@ -769,8 +772,10 @@ function renderCostModels() {
   const list = $("cost-models");
   const refocus = document.activeElement?.closest?.("#cost-models button")?.dataset.model;
   list.replaceChildren();
-  text("cost-models-note", state.model ? `Filtered to ${fullName(state.model)}. Show all models to compare spend.`
-    : ranking.priced.length ? "Highest estimated cost first. Select a model to see its breakdown." : "No priced generation usage in this range.");
+  const note = state.model ? `Filtered to ${fullName(state.model)}. Show all models to compare spend.`
+    : ranking.priced.length ? "Highest estimated cost first. Select a model to see its breakdown."
+    : total != null ? "No priced models are shown, but the range includes priced usage." : "No priced generation usage in this range.";
+  text("cost-models-note", note + (!state.model && data.model_list_truncated ? " The model list may be limited to the busiest models; shares use the range total." : ""));
   $("cost-models-all").hidden = !state.model;
   const legendNode = $("cost-models-legend");
   legendNode.replaceChildren();
@@ -792,7 +797,7 @@ function renderCostModels() {
   renderCostDetail(data.models.find((entry) => entry.model === selected), ranking);
 }
 
-function selectCostModel(model) {
+function selectCostModel(model, moveFocus) {
   if (state.model) return; // A filtered report has only this model.
   state.costModel = model;
   saveState();
@@ -803,7 +808,10 @@ function selectCostModel(model) {
   // When the panels stack, bring the detail into view; side by side, it is already visible.
   const detail = $("cost-detail");
   const list = $("cost-models").closest(".panel");
-  if (detail.getBoundingClientRect().top >= list.getBoundingClientRect().bottom - 1) detail.scrollIntoView({ block: "start" });
+  if (detail.getBoundingClientRect().top >= list.getBoundingClientRect().bottom - 1) {
+    if (moveFocus) $("cost-detail-name").focus({ preventScroll: true });
+    detail.scrollIntoView({ block: "start" });
+  }
 }
 
 function appendPeakMinute(parent, peak) {
@@ -833,7 +841,7 @@ function renderCostDetail(entry, ranking) {
   text("cost-detail-id", entry.model);
   text("cost-detail-total", priced ? dollars(toUsd(cost.credits)) : unpricedLabel(cost));
   $("cost-detail-total").classList.toggle("muted", !priced);
-  text("cost-detail-credits", priced ? `${credits(cost.credits)} credits${partial(cost) ? " · partial estimate" : ""}` : unpricedReason(cost));
+  text("cost-detail-credits", priced ? `${credits(cost.credits)} credits${partial(cost) ? " · partial estimate" : ""}` : unpricedReason(entry));
 
   const total = data.summary.cost?.credits;
   const rank = ranking.priced.indexOf(entry) + 1;

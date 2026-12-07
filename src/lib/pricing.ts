@@ -49,6 +49,12 @@ interface CostUsage {
   input_cache_write: number | null;
 }
 
+/** Older rows cannot distinguish four stored zeros from missing usage. */
+export function isZeroUsagePlaceholder(usage: CostUsage): boolean {
+  const { input, output, input_cache_read, input_cache_write } = usage;
+  return input === 0 && output === 0 && input_cache_read === 0 && input_cache_write === 0;
+}
+
 type Components<T> = { uncached_input: T; output: T; cache_read: T; cache_write: T };
 const COST_KEYS = ["uncached_input", "output", "cache_read", "cache_write"] as const;
 const emptyComponents = (): Components<bigint> => ({ uncached_input: 0n, output: 0n, cache_read: 0n, cache_write: 0n });
@@ -64,8 +70,7 @@ type RequestCost = { units: Components<bigint>; tokens: Components<bigint> } | E
 export function estimateRequestCost(rates: CostRates | null, usage: CostUsage): RequestCost {
   const { input, output, input_cache_read: read, input_cache_write: write } = usage;
   if (input === null || output === null || read === null || write === null) return "missing_usage_requests";
-  // The stored row cannot distinguish an all-zero placeholder from empty usage.
-  if (input === 0 && output === 0 && read === 0 && write === 0) return "missing_usage_requests";
+  if (isZeroUsagePlaceholder(usage)) return "missing_usage_requests";
   if (!rates) return "unpriced_requests";
   if (![input, output, read, write].every((tokens) => Number.isSafeInteger(tokens) && tokens >= 0)
       || read > input || write > input - read) return "invalid_usage_requests";

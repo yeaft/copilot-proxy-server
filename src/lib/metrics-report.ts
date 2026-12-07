@@ -2,7 +2,7 @@
  * Dashboard analytics report, based on llm-proxy's `src/metrics.rs` report.
  * Copilot cost estimates extend the shared shape. The caller supplies rows newest first.
  */
-import { CREDITS_PER_USD, CostAccumulator, estimateRequestCost, modelCostRates, type CostSummary } from "./pricing.js";
+import { CREDITS_PER_USD, CostAccumulator, estimateRequestCost, isZeroUsagePlaceholder, modelCostRates, type CostSummary } from "./pricing.js";
 
 const DAY_MS = 86_400_000;
 const MINUTE_MS = 60_000;
@@ -422,7 +422,7 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
       grouped.set(sample.model, group);
     }
     const generationEndpoint = GENERATION_ENDPOINTS.has(sample.endpoint);
-    if (generationEndpoint) {
+    if (generationEndpoint && !isZeroUsagePlaceholder(usage)) {
       peak.add(sample.ts, usage.input);
       group.peak.add(sample.ts, usage.input);
     }
