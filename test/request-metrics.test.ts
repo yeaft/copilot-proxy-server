@@ -180,14 +180,34 @@ test("Chat Completions relays content_filter unchanged and reports it as a failu
   assert.equal(report.summary.cost.usd, null);
 });
 
-test("a later stream failure does not hide an already observed content filter", async (t) => {
+test("an explicit Chat stream error is not counted as a content filter", async (t) => {
   const events = [chunk({}, { choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }] }),
     `data: ${JSON.stringify({ error: { code: "upstream_stream_error" } })}\n\n`];
   t.mock.method(globalThis, "fetch", async () => sse(events));
   const response = await chat({ model: "gemini-4-carbon", stream: true });
   assert.match(await response.text(), /upstream_stream_error/);
   const [row] = await waitForRows();
-  assert.deepEqual([row.status, row.outcome, row.usage_known], [200, "content_filter", 0]);
+  assert.deepEqual([row.status, row.outcome, row.usage_known], [200, "stream_error", 0]);
+});
+
+test("a Chat body timeout after an observed filter is still a timeout", async (t) => {
+  let upstream!: ReadableStreamDefaultController<Uint8Array>;
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      upstream = controller;
+      controller.enqueue(encoder.encode(chunk({}, { choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }] })));
+    },
+  })));
+  const response = await chat({ model: "gemini-4-carbon", stream: true });
+  const reader = response.body!.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /"finish_reason":"content_filter"/);
+  const cause = Object.assign(new Error("Body Timeout Error"), { code: "UND_ERR_BODY_TIMEOUT" });
+  upstream.error(new TypeError("terminated", { cause }));
+  const error = new TextDecoder().decode((await reader.read()).value);
+  assert.match(error, /upstream_stream_timeout/);
+  assert.equal((await reader.read()).done, true);
+  const [row] = await waitForRows();
+  assert.deepEqual([row.status, row.outcome], [200, "timeout"]);
 });
 
 test("records upstream HTTP errors, header timeouts and rejected requests as failures", async (t) => {
@@ -338,6 +358,28 @@ test("Responses content_filter is distinct from other incomplete reasons, includ
   ]);
 });
 
+test("Responses disconnects: only a terminal filter marks the result complete", async (t) => {
+  let upstream!: ReadableStreamDefaultController<Uint8Array>;
+  let eventType = "response.in_progress";
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      upstream = controller;
+      controller.enqueue(encoder.encode(responsesEvent({
+        type: eventType, response: { status: "incomplete", incomplete_details: { reason: "content_filter" } },
+      })));
+    },
+  })));
+  for (const type of ["response.in_progress", "response.incomplete"]) {
+    eventType = type;
+    const response = await post("/v1/responses", { model: "gpt-6-luna", input: "hi", stream: true });
+    const reader = response.body!.getReader();
+    assert.match(new TextDecoder().decode((await reader.read()).value), /"reason":"content_filter"/);
+    await reader.cancel();
+    upstream.close();
+  }
+  assert.deepEqual((await waitForRows(2)).map((row) => [row.status, row.outcome]), [[499, "cancelled"], [200, "content_filter"]]);
+});
+
 test("does not log omitted input or output totals as measured zeros", async (t) => {
   const upstream = t.mock.method(globalThis, "fetch", async () => sse([
     finish({ ...chatUsage, completion_tokens: undefined }), "data: [DONE]\n\n",
@@ -366,6 +408,25 @@ test("Anthropic and Gemini streams are recorded under their endpoints", async (t
     ["anthropic", "gemini-4-carbon", "ok", 1, 100],
     ["gemini", "gemini-4-carbon", "ok", 1, 100],
   ]);
+});
+
+test("Gemini compatibility keeps the SAFETY finish reason and counts the upstream filter", async (t) => {
+  const result = {
+    id: "gemini-filtered", object: "chat.completion", created: 1, model: "gemini-4-carbon",
+    choices: [{ index: 0, message: { role: "assistant", content: null }, finish_reason: "content_filter" }],
+    usage: chatUsage,
+  };
+  const upstream = t.mock.method(globalThis, "fetch", async () => Response.json(result));
+  const body = { contents: [{ role: "user", parts: [{ text: "hi" }] }] };
+  const base = "/v1beta/models/gemini-4-carbon:";
+  const response = await post(`${base}generateContent`, body);
+  assert.equal((await response.json()).candidates[0].finishReason, "SAFETY");
+  upstream.mock.mockImplementation(async () => sse([chunk({}, {
+    choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }], usage: chatUsage,
+  }), "data: [DONE]\n\n"]));
+  assert.match(await (await post(`${base}streamGenerateContent?alt=sse`, body)).text(), /"finishReason":"SAFETY"/);
+  const recorded = (await waitForRows(2)).map((row) => [row.endpoint, row.outcome, row.stream, row.prompt_tokens]);
+  assert.deepEqual(recorded, [["gemini", "content_filter", 0, 100], ["gemini", "content_filter", 1, 100]]);
 });
 
 test("a client that disconnects mid-stream is recorded as cancelled", async (t) => {

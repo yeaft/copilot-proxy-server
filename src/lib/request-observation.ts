@@ -137,11 +137,14 @@ export class RequestObservation {
   }
 
   /** Observe a Responses result, whether standalone or embedded in an event. */
-  responsesResult(result: Pick<ResponsesResult, "status" | "incomplete_details" | "usage">): void {
-    if (result.usage) this.reportUsage(responsesUsage(result.usage));
-    if (result.status === "incomplete" && result.incomplete_details?.reason === "content_filter") {
-      this.markContentFiltered();
-    }
+  responsesResult(
+    result: Pick<ResponsesResult, "status" | "incomplete_details" | "usage"> | undefined,
+    canBeIncomplete = true
+  ): boolean {
+    if (result?.usage) this.reportUsage(responsesUsage(result.usage));
+    const filtered = canBeIncomplete && result?.status === "incomplete" && result.incomplete_details?.reason === "content_filter";
+    if (filtered) this.markContentFiltered();
+    return filtered;
   }
 
   /** Observe one upstream Responses API event (data already parsed). */
@@ -149,12 +152,12 @@ export class RequestObservation {
     const data = (value && typeof value === "object" ? value : {}) as Partial<ResponseStreamEvent>;
     const type = event || (typeof data.type === "string" ? data.type : "");
     if (hasResponsesOutput(type, data.delta)) this.firstToken();
-    if (data.response) this.responsesResult(data.response);
-    // Same terminal and failure events as llm-proxy: an incomplete response was cut short.
+    // Only the matching terminal event establishes a streamed filter verdict.
+    const filtered = this.responsesResult(data.response, type === "response.incomplete");
     if (type === "response.completed" || type === "response.incomplete" || type === "response.failed") {
       this.terminal = true;
     }
-    if (type === "error" || type === "response.failed" || type === "response.incomplete") {
+    if (type === "error" || type === "response.failed" || (type === "response.incomplete" && !filtered)) {
       this.failed = true;
     }
   }
@@ -182,13 +185,13 @@ export class RequestObservation {
   }
 
   endStream(threw: boolean): void {
-    // Once observed, a provider verdict is not erased by a broken stream trailer.
+    // A usage trailer or [DONE] leaves the verdict intact; actual delivery failures still win.
     const outcome: RequestOutcome =
       this.closedAt !== null ? "cancelled"
-      : this.contentFiltered ? "content_filter"
       : this.readTimedOut ? "timeout"
       : threw || this.readFailed ? "upstream_error"
       : this.failed ? "stream_error"
+      : this.contentFiltered ? "content_filter"
       : this.terminal ? "ok"
       : "incomplete";
     this.write(outcome, outcome === "cancelled" ? CLIENT_CLOSED_STATUS : 200, this.closedAt ?? Date.now());
