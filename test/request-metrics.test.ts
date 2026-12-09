@@ -148,6 +148,48 @@ test("records a completed non-streamed request with its usage", async (t) => {
   }]);
 });
 
+test("Chat Completions relays content_filter unchanged and reports it as a failure with usage", async (t) => {
+  const result = {
+    id: "c-filtered", object: "chat.completion", created: 1, model: "gemini-4-carbon",
+    choices: [{ index: 0, message: { role: "assistant", content: null }, finish_reason: "content_filter" }],
+    usage: chatUsage,
+  };
+  const upstream = t.mock.method(globalThis, "fetch", async () => Response.json(result));
+  const response = await chat({ model: "gemini-4-carbon" });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), result);
+
+  // The provider can report usage separately after the verdict and still send [DONE].
+  const events = [chunk({}, { choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }] }),
+    chunk({}, { choices: [], usage: chatUsage }), "data: [DONE]\n\n"];
+  upstream.mock.mockImplementation(async () => sse(events));
+  const streamed = await chat({ model: "gemini-4-carbon", stream: true });
+  assert.equal(streamed.status, 200);
+  assert.deepEqual((await streamed.text()).split("\n").filter((line) => line.startsWith("data: ")), events.map((e) => e.trimEnd()));
+  assert.equal(upstream.mock.callCount(), 2);
+
+  const recorded = (await waitForRows(2)).map((row) => [row.status, row.outcome, row.stream, row.usage_known, row.prompt_tokens, row.completion_tokens]);
+  assert.deepEqual(recorded, [[200, "content_filter", 0, 1, 100, 20], [200, "content_filter", 1, 1, 100, 20]]);
+  const window = resolveMetricsWindow({}, Date.now() + 1_000);
+  const report = buildMetricsReport(window, { ...readMetricSamples(window, ROW_LIMIT, MODEL_LIMIT), droppedSinceStart: 0 });
+  assert.deepEqual(report.results, [{ name: "content_filter", requests: 2 }]);
+  assert.equal(report.summary.errors, 2);
+  assert.equal(report.summary.usage.input.tokens, 200);
+  // The estimate covers successful requests only; a filtered response is not a success.
+  assert.equal(report.summary.cost.priced_requests, 0);
+  assert.equal(report.summary.cost.usd, null);
+});
+
+test("a later stream failure does not hide an already observed content filter", async (t) => {
+  const events = [chunk({}, { choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }] }),
+    `data: ${JSON.stringify({ error: { code: "upstream_stream_error" } })}\n\n`];
+  t.mock.method(globalThis, "fetch", async () => sse(events));
+  const response = await chat({ model: "gemini-4-carbon", stream: true });
+  assert.match(await response.text(), /upstream_stream_error/);
+  const [row] = await waitForRows();
+  assert.deepEqual([row.status, row.outcome, row.usage_known], [200, "content_filter", 0]);
+});
+
 test("records upstream HTTP errors, header timeouts and rejected requests as failures", async (t) => {
   const upstream = t.mock.method(globalThis, "fetch", async () => new Response("overloaded", { status: 503 }));
   assert.equal((await chat({ model: "gemini-4-carbon" })).status, 503);
@@ -271,6 +313,29 @@ test("native /v1/responses streams record usage, reasoning and incomplete respon
   assert.deepEqual(report.summary.cost.components_usd, {
     uncached_input: 0.0000008, output: 0.000015, cache_read: 0.0000004, cache_write: 0.00000025,
   });
+});
+
+test("Responses content_filter is distinct from other incomplete reasons, including via the Chat bridge", async (t) => {
+  const result = {
+    id: "resp_filter", object: "response", model: "gpt-6-luna", created_at: 1, output: [],
+    status: "incomplete", incomplete_details: { reason: "content_filter" },
+    usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 },
+  };
+  const upstream = t.mock.method(globalThis, "fetch", async () => Response.json(result));
+  const responses = (stream: boolean) => post("/v1/responses", { model: "gpt-6-luna", input: "hi", stream });
+  assert.deepEqual(await (await responses(false)).json(), result);
+  const bridged = await chat({ model: "gpt-6-luna" });
+  assert.equal((await bridged.json()).choices[0].finish_reason, "content_filter");
+
+  upstream.mock.mockImplementation(async () => sse([responsesEvent({ type: "response.incomplete", response: result })]));
+  assert.match(await (await responses(true)).text(), /response\.incomplete[\s\S]*content_filter/);
+  assert.match(await (await chat({ model: "gpt-6-luna", stream: true })).text(), /"finish_reason":"content_filter"/);
+
+  const recorded = (await waitForRows(4)).map((row) => [row.endpoint, row.status, row.outcome, row.stream, row.prompt_tokens]);
+  assert.deepEqual(recorded, [
+    ["responses", 200, "content_filter", 0, 100], ["openai", 200, "content_filter", 0, 100],
+    ["responses", 200, "content_filter", 1, 100], ["openai", 200, "content_filter", 1, 100],
+  ]);
 });
 
 test("does not log omitted input or output totals as measured zeros", async (t) => {

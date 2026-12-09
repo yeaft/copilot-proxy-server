@@ -6,7 +6,6 @@ import { checkRateLimit } from "../../lib/rate-limit.js";
 import { extractClientHeaders } from "../../lib/headers.js";
 import { isUpstreamBodyTimeoutError } from "../../lib/upstream-fetch.js";
 import {
-  chatUsage,
   parseEventData,
   streamObserved,
   type RequestObservation,
@@ -70,7 +69,7 @@ export async function handleChatCompletion(c: Context, observation: RequestObser
 
   if (isNonStreaming(response)) {
     logger.debug("Non-streaming response");
-    if (response.usage) observation.reportUsage(chatUsage(response.usage));
+    observation.chatResult(response);
     return c.json(response);
   }
 
@@ -117,7 +116,7 @@ async function handleViaResponsesApi(
 
   if (isResponsesResult(response)) {
     const chatResponse = responsesToChatResponse(response, payload.model);
-    if (chatResponse.usage) observation.reportUsage(chatUsage(chatResponse.usage));
+    observation.chatResult(chatResponse);
     if (response.status === "failed") {
       return c.json(
         {

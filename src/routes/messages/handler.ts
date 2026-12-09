@@ -5,7 +5,6 @@ import { state } from "../../lib/state.js";
 import { checkRateLimit } from "../../lib/rate-limit.js";
 import { extractClientHeaders } from "../../lib/headers.js";
 import {
-  chatUsage,
   streamObserved,
   type RequestObservation,
 } from "../../lib/request-observation.js";
@@ -51,7 +50,7 @@ export async function handleMessagesCompletion(c: Context, observation: RequestO
   if (isNonStreaming(response)) {
     logger.debug("Non-streaming response from Copilot");
     const anthropicResponse = translateToAnthropic(response);
-    if (response.usage) observation.reportUsage(chatUsage(response.usage));
+    observation.chatResult(response);
     return c.json(anthropicResponse);
   }
 

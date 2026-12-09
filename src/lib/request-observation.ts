@@ -11,14 +11,14 @@ import {
 import { getClientIp } from "./ip.js";
 import { hasChatOutput, hasResponsesOutput } from "./latency.js";
 import type { ChatCompletionChunk, ChatCompletionUsage } from "../types/openai.js";
-import type { ResponsesUsage, ResponseStreamEvent } from "../types/responses.js";
+import type { ResponsesResult, ResponsesUsage, ResponseStreamEvent } from "../types/responses.js";
 
 /** Model recorded when a request fails before its body names one (llm-proxy's convention). */
 const UNRESOLVED_MODEL = "(unresolved)";
 /** nginx's status for a client that closed the connection before the response completed. */
 const CLIENT_CLOSED_STATUS = 499;
 
-export function chatUsage(usage: ChatCompletionUsage): TokenUsage | null {
+function chatUsage(usage: ChatCompletionUsage): TokenUsage | null {
   // An upstream may send an incomplete usage object; omitted totals are not zero.
   if (typeof usage.prompt_tokens !== "number" || typeof usage.completion_tokens !== "number") return null;
   return {
@@ -30,7 +30,7 @@ export function chatUsage(usage: ChatCompletionUsage): TokenUsage | null {
   };
 }
 
-export function responsesUsage(usage: ResponsesUsage): TokenUsage | null {
+function responsesUsage(usage: ResponsesUsage): TokenUsage | null {
   if (typeof usage.input_tokens !== "number" || typeof usage.output_tokens !== "number") return null;
   return {
     input: usage.input_tokens,
@@ -66,6 +66,7 @@ export class RequestObservation {
   private usage: TokenUsage | null = null;
   private firstTokenMs: number | null = null;
   private terminal = false;
+  private contentFiltered = false;
   private failed = false;
   private readFailed = false;
   private readTimedOut = false;
@@ -100,6 +101,17 @@ export class RequestObservation {
     if (usage) this.usage = usage;
   }
 
+  /** Observe usage and an explicit filter verdict in either Chat response shape. */
+  chatResult(result: {
+    usage?: ChatCompletionUsage | null;
+    choices?: ReadonlyArray<{ finish_reason?: unknown }>;
+  }): void {
+    if (result.usage) this.reportUsage(chatUsage(result.usage));
+    if (Array.isArray(result.choices) && result.choices.some((choice) => choice?.finish_reason === "content_filter")) {
+      this.markContentFiltered();
+    }
+  }
+
   /** Observe one upstream Chat Completions chunk (already parsed). */
   chatChunk(value: unknown): void {
     if (!value || typeof value !== "object") return;
@@ -108,7 +120,7 @@ export class RequestObservation {
       this.failed = true;
       return;
     }
-    if (chunk.usage) this.reportUsage(chatUsage(chunk.usage));
+    this.chatResult(chunk);
     if (!Array.isArray(chunk.choices)) return;
     if (hasChatOutput(chunk as ChatCompletionChunk)) this.firstToken();
     if (chunk.choices.some((choice) => choice?.finish_reason)) this.terminal = true;
@@ -124,12 +136,20 @@ export class RequestObservation {
     this.terminal = true;
   }
 
+  /** Observe a Responses result, whether standalone or embedded in an event. */
+  responsesResult(result: Pick<ResponsesResult, "status" | "incomplete_details" | "usage">): void {
+    if (result.usage) this.reportUsage(responsesUsage(result.usage));
+    if (result.status === "incomplete" && result.incomplete_details?.reason === "content_filter") {
+      this.markContentFiltered();
+    }
+  }
+
   /** Observe one upstream Responses API event (data already parsed). */
   responsesEvent(event: string, value: unknown): void {
     const data = (value && typeof value === "object" ? value : {}) as Partial<ResponseStreamEvent>;
     const type = event || (typeof data.type === "string" ? data.type : "");
     if (hasResponsesOutput(type, data.delta)) this.firstToken();
-    if (data.response?.usage) this.reportUsage(responsesUsage(data.response.usage));
+    if (data.response) this.responsesResult(data.response);
     // Same terminal and failure events as llm-proxy: an incomplete response was cut short.
     if (type === "response.completed" || type === "response.incomplete" || type === "response.failed") {
       this.terminal = true;
@@ -137,6 +157,11 @@ export class RequestObservation {
     if (type === "error" || type === "response.failed" || type === "response.incomplete") {
       this.failed = true;
     }
+  }
+
+  private markContentFiltered(): void {
+    this.contentFiltered = true;
+    this.terminal = true;
   }
 
   /** Reading the upstream stream failed; the relay reported it to the client itself. */
@@ -157,8 +182,10 @@ export class RequestObservation {
   }
 
   endStream(threw: boolean): void {
+    // Once observed, a provider verdict is not erased by a broken stream trailer.
     const outcome: RequestOutcome =
       this.closedAt !== null ? "cancelled"
+      : this.contentFiltered ? "content_filter"
       : this.readTimedOut ? "timeout"
       : threw || this.readFailed ? "upstream_error"
       : this.failed ? "stream_error"
@@ -168,7 +195,7 @@ export class RequestObservation {
   }
 
   finish(outcome: RequestOutcome, status: number): void {
-    this.write(outcome, status, Date.now());
+    this.write(outcome === "ok" && this.contentFiltered ? "content_filter" : outcome, status, Date.now());
   }
 
   private write(outcome: RequestOutcome, status: number, endedAt: number): void {

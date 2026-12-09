@@ -588,8 +588,8 @@ function renderModelChart() {
   });
 }
 
-const OUTCOME_COLORS = { ok: "#10b981", cancelled: "#9ca3af", timeout: "#f97316", stream_error: "#ec4899", upstream_error: "#e11d48", incomplete: "#a855f7" };
-const outcomeLabel = (name) => ({ ok: "Completed", cancelled: "Cancelled", timeout: "Timeout", stream_error: "Stream error", upstream_error: "Upstream error", incomplete: "Incomplete", rejected: "Rejected" })[name]
+const OUTCOME_COLORS = { ok: "#10b981", content_filter: "#eab308", cancelled: "#9ca3af", timeout: "#f97316", stream_error: "#ec4899", upstream_error: "#e11d48", incomplete: "#a855f7" };
+const outcomeLabel = (name) => ({ ok: "Completed", content_filter: "Content filtered", cancelled: "Cancelled", timeout: "Timeout", stream_error: "Stream error", upstream_error: "Upstream error", incomplete: "Incomplete", rejected: "Rejected" })[name]
   || (name.startsWith("http_") ? `HTTP ${name.slice(5)}` : name || "Unknown");
 // Stored endpoint labels; anything else (older rows) is shown as stored.
 const ENDPOINT_LABELS = {
