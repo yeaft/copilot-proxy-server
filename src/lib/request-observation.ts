@@ -139,10 +139,10 @@ export class RequestObservation {
   /** Observe a Responses result, whether standalone or embedded in an event. */
   responsesResult(
     result: Pick<ResponsesResult, "status" | "incomplete_details" | "usage"> | undefined,
-    canBeIncomplete = true
+    finalResult = true
   ): boolean {
     if (result?.usage) this.reportUsage(responsesUsage(result.usage));
-    const filtered = canBeIncomplete && result?.status === "incomplete" && result.incomplete_details?.reason === "content_filter";
+    const filtered = finalResult && result?.status === "incomplete" && result.incomplete_details?.reason === "content_filter";
     if (filtered) this.markContentFiltered();
     return filtered;
   }
@@ -152,9 +152,11 @@ export class RequestObservation {
     const data = (value && typeof value === "object" ? value : {}) as Partial<ResponseStreamEvent>;
     const type = event || (typeof data.type === "string" ? data.type : "");
     if (hasResponsesOutput(type, data.delta)) this.firstToken();
-    // Only the matching terminal event establishes a streamed filter verdict.
-    const filtered = this.responsesResult(data.response, type === "response.incomplete");
-    if (type === "response.completed" || type === "response.incomplete" || type === "response.failed") {
+    const finalResult = type === "response.completed" || type === "response.incomplete";
+    // Both events carry final results. As in the Chat bridge, an explicit incomplete
+    // result takes precedence over a contradictory "completed" event label.
+    const filtered = this.responsesResult(data.response, finalResult);
+    if (finalResult || type === "response.failed") {
       this.terminal = true;
     }
     if (type === "error" || type === "response.failed" || (type === "response.incomplete" && !filtered)) {

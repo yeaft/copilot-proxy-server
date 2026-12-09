@@ -335,7 +335,7 @@ test("native /v1/responses streams record usage, reasoning and incomplete respon
   });
 });
 
-test("Responses content_filter is distinct from other incomplete reasons, including via the Chat bridge", async (t) => {
+test("Responses final filter verdict takes precedence over the outer event label in native and bridged streams", async (t) => {
   const result = {
     id: "resp_filter", object: "response", model: "gpt-6-luna", created_at: 1, output: [],
     status: "incomplete", incomplete_details: { reason: "content_filter" },
@@ -347,13 +347,18 @@ test("Responses content_filter is distinct from other incomplete reasons, includ
   const bridged = await chat({ model: "gpt-6-luna" });
   assert.equal((await bridged.json()).choices[0].finish_reason, "content_filter");
 
-  upstream.mock.mockImplementation(async () => sse([responsesEvent({ type: "response.incomplete", response: result })]));
-  assert.match(await (await responses(true)).text(), /response\.incomplete[\s\S]*content_filter/);
-  assert.match(await (await chat({ model: "gpt-6-luna", stream: true })).text(), /"finish_reason":"content_filter"/);
+  for (const type of ["response.incomplete", "response.completed"]) {
+    upstream.mock.mockImplementation(async () => sse([responsesEvent({ type, response: result })]));
+    const nativeText = await (await responses(true)).text();
+    assert.ok(nativeText.includes(`event: ${type}`));
+    assert.match(nativeText, /"reason":"content_filter"/);
+    assert.match(await (await chat({ model: "gpt-6-luna", stream: true })).text(), /"finish_reason":"content_filter"/);
+  }
 
-  const recorded = (await waitForRows(4)).map((row) => [row.endpoint, row.status, row.outcome, row.stream, row.prompt_tokens]);
+  const recorded = (await waitForRows(6)).map((row) => [row.endpoint, row.status, row.outcome, row.stream, row.prompt_tokens]);
   assert.deepEqual(recorded, [
     ["responses", 200, "content_filter", 0, 100], ["openai", 200, "content_filter", 0, 100],
+    ["responses", 200, "content_filter", 1, 100], ["openai", 200, "content_filter", 1, 100],
     ["responses", 200, "content_filter", 1, 100], ["openai", 200, "content_filter", 1, 100],
   ]);
 });
