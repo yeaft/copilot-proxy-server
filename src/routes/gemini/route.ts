@@ -6,7 +6,6 @@ import { state } from "../../lib/state.js";
 import { checkRateLimit } from "../../lib/rate-limit.js";
 import { extractClientHeaders } from "../../lib/headers.js";
 import {
-  chatUsage,
   observeModelRequest,
   streamObserved,
 } from "../../lib/request-observation.js";
@@ -59,7 +58,7 @@ geminiRoutes.post(
 
     const geminiResponse = translateOpenAIToGemini(response, modelId);
     logger.debug("generateContent response:", () => JSON.stringify(geminiResponse));
-    if (response.usage) observation.reportUsage(chatUsage(response.usage));
+    observation.chatResult(response);
 
     return c.json(geminiResponse, 200);
   })
@@ -97,7 +96,7 @@ geminiRoutes.post(
         response,
         modelId
       );
-      if (response.usage) observation.reportUsage(chatUsage(response.usage));
+      observation.chatResult(response);
       return c.json(geminiResponse, 200);
     }
 

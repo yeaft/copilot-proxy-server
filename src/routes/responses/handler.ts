@@ -6,7 +6,6 @@ import { checkRateLimit } from "../../lib/rate-limit.js";
 import { extractClientHeaders } from "../../lib/headers.js";
 import {
   parseEventData,
-  responsesUsage,
   streamObserved,
   type RequestObservation,
 } from "../../lib/request-observation.js";
@@ -49,7 +48,7 @@ export async function handleResponses(c: Context, observation: RequestObservatio
   // Non-streaming: response is a ResponsesResult object
   if (isNonStreamingResult(response)) {
     logger.debug("Non-streaming responses result");
-    if (response.usage) observation.reportUsage(responsesUsage(response.usage));
+    observation.responsesResult(response);
     return c.json(response);
   }
 

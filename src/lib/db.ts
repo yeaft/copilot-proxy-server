@@ -4,10 +4,12 @@ import path from "node:path";
 import { logger } from "./logger.js";
 import type { MetricSample, MetricsWindow } from "./metrics-report.js";
 
-/** How a proxied model request ended. Same vocabulary as llm-proxy's analytics. */
+/** How a proxied model request ended. */
 export type RequestOutcome =
   /** Completed normally. */
   | "ok"
+  /** The upstream explicitly marked at least one result as content-filtered. */
+  | "content_filter"
   /** Refused before reaching the upstream (for example an invalid request body). */
   | "rejected"
   /** The upstream (or the proxy's rate limiter) answered with an HTTP error. */
