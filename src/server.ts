@@ -7,6 +7,7 @@ import { matchedRoutes } from "hono/route";
 import { state } from "./lib/state.js";
 import { cacheModels } from "./services/copilot-models.js";
 import { forwardError } from "./lib/error.js";
+import { ASTRA_MODEL, copilotResponsesMedia } from "./services/copilot-responses-media.js";
 
 import { completionRoutes } from "./routes/chat-completions/route.js";
 import { messageRoutes } from "./routes/messages/route.js";
@@ -18,7 +19,9 @@ import { playgroundRoutes } from "./routes/playground/route.js";
 export const app = new Hono();
 const geminiMounts = new Set(["/v1/models", "/v1beta/models"]);
 
-app.use(honoLogger());
+const logRequest = honoLogger();
+// This logger includes the query string; never log URLs for Responses requests.
+app.use((c, next) => /^\/(?:v1\/)?responses\/?$/.test(c.req.path) ? next() : logRequest(c, next));
 app.use(cors());
 
 // API Key authentication middleware
@@ -88,7 +91,7 @@ app.get("/v1/models", async (c) => {
       await cacheModels();
     }
 
-    const models = state.models?.data.map((model) => ({
+    const models = (state.models?.data ?? []).map((model) => ({
       id: model.id,
       object: "model",
       type: "model",
@@ -96,13 +99,13 @@ app.get("/v1/models", async (c) => {
       created_at: new Date(0).toISOString(),
       owned_by: model.vendor,
       display_name: model.name,
+      ...(model.id === ASTRA_MODEL && {
+        supported_endpoints: model.supported_endpoints,
+        capabilities: { supports: copilotResponsesMedia(model) },
+      }),
     }));
 
-    return c.json({
-      object: "list",
-      data: models ?? [],
-      has_more: false,
-    });
+    return c.json({ object: "list", data: models, has_more: false });
   } catch (error) {
     return await forwardError(c, error);
   }

@@ -6,5 +6,5 @@ import { handleResponses } from "./handler.js";
 export const responsesRoutes = new Hono();
 
 responsesRoutes.post("/", (c) =>
-  observeModelRequest(c, "responses", (observation) => handleResponses(c, observation))
+  observeModelRequest(c, "responses", (observation) => handleResponses(c, observation), { sensitive: true })
 );

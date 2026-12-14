@@ -29,6 +29,7 @@ import type {
   ChatCompletionResponse,
 } from "../../types/openai.js";
 import type { ResponsesPayload, ResponsesResult } from "../../types/responses.js";
+import { ASTRA_MODEL, hasCompatibilityMedia } from "../../services/copilot-responses-media.js";
 import {
   createDeepseekCompletion,
   isDeepseekModel,
@@ -39,6 +40,9 @@ export async function handleChatCompletion(c: Context, observation: RequestObser
 
   const payload = await c.req.json<ChatCompletionsPayload>();
   observation.request(payload.model, payload.stream === true);
+  if (payload.model === ASTRA_MODEL && hasCompatibilityMedia(payload, payload.messages)) {
+    return c.json({ error: { message: "GPT-6.3 Astra native media requires the Copilot Responses API." } }, 400);
+  }
   logger.debug("OpenAI request payload:", () => JSON.stringify(payload).slice(-400));
 
   if (isDeepseekModel(payload.model)) {

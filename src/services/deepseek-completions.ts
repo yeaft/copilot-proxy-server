@@ -53,7 +53,7 @@ export async function createDeepseekCompletion(
       : { authorization: `Bearer ${state.deepseekApiKey}` }),
   };
 
-  logger.debug(`DeepSeek request → ${url} model=${payload.model}`);
+  if (endpoint !== "/v1/responses") logger.debug(`DeepSeek request → ${url} model=${payload.model}`);
 
   const response = await fetchModelUpstream(url, {
     method: "POST",

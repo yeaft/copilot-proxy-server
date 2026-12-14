@@ -26,12 +26,16 @@ import {
   translateToOpenAI,
 } from "./non-stream-translation.js";
 import { translateChunkToAnthropicEvents } from "./stream-translation.js";
+import { ASTRA_MODEL, hasCompatibilityMedia } from "../../services/copilot-responses-media.js";
 
 export async function handleMessagesCompletion(c: Context, observation: RequestObservation) {
   await checkRateLimit(state);
 
   const anthropicPayload = await c.req.json<AnthropicMessagesPayload>();
   observation.request(anthropicPayload.model, anthropicPayload.stream === true);
+  if (anthropicPayload.model === ASTRA_MODEL && hasCompatibilityMedia(anthropicPayload, anthropicPayload.messages)) {
+    return c.json({ error: { message: "GPT-6.3 Astra native media requires the Copilot Responses API." } }, 400);
+  }
   logger.debug("Anthropic request payload:", () => JSON.stringify(anthropicPayload));
 
   // Route DeepSeek models directly (DeepSeek uses Anthropic-compatible API)

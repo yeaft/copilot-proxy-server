@@ -22,6 +22,8 @@ export function hasChatOutput(chunk: ChatCompletionChunk): boolean {
 export function hasResponsesOutput(event: string, delta: unknown): boolean {
   return (
     (event === "response.output_text.delta" ||
+      event === "response.output_audio.delta" ||
+      event === "response.audio.delta" ||
       event === "response.refusal.delta" ||
       event === "response.function_call_arguments.delta" ||
       event === "response.custom_tool_call_input.delta") &&

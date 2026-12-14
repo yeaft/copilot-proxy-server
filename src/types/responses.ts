@@ -84,6 +84,8 @@ export type ResponseContentPart =
   | ResponseInputTextPart
   | ResponseInputImagePart
   | ResponseInputFilePart
+  | { type: "input_audio"; audio_url: string }
+  | { type: "input_video"; video_url: string }
   | ResponseOutputTextPart
   | ResponseRefusalPart;
 

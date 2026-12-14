@@ -5,6 +5,7 @@ import { logUsage, type RequestOutcome, type TokenUsage } from "./db.js";
 import {
   forwardError,
   HTTPError,
+  InvalidModelRequestError,
   isUpstreamBodyTimeoutError,
   UpstreamHeadersTimeoutError,
 } from "./error.js";
@@ -228,6 +229,7 @@ function outcomeForStatus(status: number): RequestOutcome {
 function outcomeForError(error: unknown, requestParsed: boolean): RequestOutcome {
   if (error instanceof UpstreamHeadersTimeoutError || isUpstreamBodyTimeoutError(error)) return "timeout";
   if (error instanceof HTTPError) return "http_error";
+  if (error instanceof InvalidModelRequestError) return "rejected";
   return requestParsed ? "upstream_error" : "rejected";
 }
 
@@ -238,7 +240,8 @@ function outcomeForError(error: unknown, requestParsed: boolean): RequestOutcome
 export async function observeModelRequest(
   c: Context,
   endpoint: string,
-  handle: (observation: RequestObservation) => Promise<Response>
+  handle: (observation: RequestObservation) => Promise<Response>,
+  options: { sensitive?: boolean } = {}
 ): Promise<Response> {
   const observation = new RequestObservation(getClientIp(c), endpoint);
   try {
@@ -250,7 +253,7 @@ export async function observeModelRequest(
       observation.finish("cancelled", CLIENT_CLOSED_STATUS);
       return c.body(null, CLIENT_CLOSED_STATUS as never);
     }
-    const response = await forwardError(c, error);
+    const response = await forwardError(c, error, options);
     observation.finish(outcomeForError(error, observation.requestParsed), response.status);
     return response;
   }
@@ -264,7 +267,8 @@ export async function observeModelRequest(
 export function streamObserved(
   c: Context,
   observation: RequestObservation,
-  relay: (stream: SSEStreamingApi) => Promise<void>
+  relay: (stream: SSEStreamingApi) => Promise<void>,
+  { sensitive = false } = {}
 ): Response {
   observation.beginStream();
   return streamSSE(c, async (stream) => {
@@ -281,6 +285,7 @@ export function streamObserved(
         observation.streamReadFailed(true);
       }
       threw = true;
+      if (sensitive) throw new Error("Responses upstream stream interrupted.");
       throw error;
     } finally {
       observation.endStream(threw);

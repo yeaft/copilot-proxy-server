@@ -5,6 +5,7 @@ import { logger } from "../../lib/logger.js";
 import { state } from "../../lib/state.js";
 import { checkRateLimit } from "../../lib/rate-limit.js";
 import { extractClientHeaders } from "../../lib/headers.js";
+import { ASTRA_MODEL, hasCompatibilityMedia } from "../../services/copilot-responses-media.js";
 import {
   observeModelRequest,
   streamObserved,
@@ -35,6 +36,9 @@ geminiRoutes.post(
     const requestBody =
       await c.req.json<GeminiGenerateContentRequest>();
     observation.request(modelId, false);
+    if (modelId === ASTRA_MODEL && hasCompatibilityMedia(requestBody, requestBody.contents)) {
+      return c.json({ error: { message: "GPT-6.3 Astra native media requires the Copilot Responses API." } }, 400);
+    }
 
     logger.debug(
       `generateContent for model ${modelId}:`,
@@ -76,6 +80,9 @@ geminiRoutes.post(
     const requestBody =
       await c.req.json<GeminiGenerateContentRequest>();
     observation.request(modelId, true);
+    if (modelId === ASTRA_MODEL && hasCompatibilityMedia(requestBody, requestBody.contents)) {
+      return c.json({ error: { message: "GPT-6.3 Astra native media requires the Copilot Responses API." } }, 400);
+    }
 
     logger.debug(
       `streamGenerateContent for model ${modelId}:`,
@@ -125,6 +132,9 @@ geminiRoutes.post(
       const modelId = modelWithMethod.split(":")[0];
       const requestBody =
         await c.req.json<GeminiGenerateContentRequest>();
+      if (modelId === ASTRA_MODEL && hasCompatibilityMedia(requestBody, requestBody.contents)) {
+        return c.json({ error: { message: "GPT-6.3 Astra native media requires the Copilot Responses API." } }, 400);
+      }
 
       const openAIPayload = translateGeminiToOpenAI(modelId, requestBody);
 

@@ -42,6 +42,8 @@ interface ModelSupports {
   parallel_tool_calls?: boolean;
   dimensions?: boolean;
   vision?: boolean;
+  audio?: boolean;
+  video?: boolean;
   streaming?: boolean;
   structured_outputs?: boolean;
   reasoning_effort?: Array<string>;

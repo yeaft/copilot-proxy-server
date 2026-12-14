@@ -132,6 +132,12 @@ If `API_KEY` is not set, no client authentication is required (suitable for loca
 
 For every model request (Copilot and direct DeepSeek), the proxy waits up to 120 seconds for upstream HTTP response headers. If no headers arrive, it cancels that attempt and returns HTTP `504` with error code `upstream_headers_timeout`. The proxy does not retry; clients decide whether to retry. Once upstream headers arrive, this timeout no longer applies to the response body or SSE stream.
 
+### GPT-6.3 Astra native input on Copilot Responses
+
+`POST /v1/responses` (also `/responses`) sends `gpt-6.3-astra` to GitHub Copilot's own `/responses` using the exact model ID and normal Copilot authentication. There is no Substrate relay or fallback. The Copilot account must list that model and advertise HTTP `/responses`. Audio and video are gated separately: this adapter requires an explicit `capabilities.supports.audio: true` or `video: true` in the provider catalog. `GET /v1/models` exposes the resulting flags for this model only; absence from the catalog means the proxy cannot enable it.
+
+When the corresponding flag is available and the upstream contract is verified, the proxy accepts user message parts `{"type":"input_audio","audio_url":"data:audio/wav;base64,…"}` and `{"type":"input_video","video_url":"data:video/mp4;base64,…"}` and passes them through unchanged. Copilot decides which encoded formats it accepts. The proxy does not fetch URLs, transcode, or convert media into text or frames. Total decoded media is limited to 8 MiB and outgoing media request JSON to 16 MiB (not an HTTP ingress limit). These capabilities are for input only, not audio/video output or translation through Chat Completions, Messages, or Gemini. Do not enable a client attachment option for this route until the provider exposes and accepts it.
+
 ### Health Check
 
 ```

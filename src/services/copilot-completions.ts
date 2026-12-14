@@ -1,7 +1,8 @@
 import { EventSourceParserStream } from "eventsource-parser/stream";
 
 import { copilotBaseUrl, copilotHeaders } from "../auth/api-config.js";
-import { HTTPError } from "../lib/error.js";
+import { HTTPError, InvalidModelRequestError } from "../lib/error.js";
+import { MEDIA_JSON_MAX_BYTES, validateCopilotResponsesMedia } from "./copilot-responses-media.js";
 import { logger } from "../lib/logger.js";
 import { state } from "../lib/state.js";
 import { fetchModelUpstream } from "../lib/upstream-fetch.js";
@@ -200,6 +201,11 @@ export async function createResponses(
   clientHeaders?: Record<string, string>,
   options: ResponsesRequestOptions = {}
 ): Promise<ResponsesResult | AsyncIterable<{ event: string; data: string }>> {
+  const model = state.models?.data.find((entry) => entry.id === payload.model);
+  const media = validateCopilotResponsesMedia(payload, model);
+  if ("status" in media) {
+    throw new InvalidModelRequestError(media.status, media.code, media.message);
+  }
   if (!state.copilotToken) {
     throw new Error("Copilot token not found");
   }
@@ -210,20 +216,32 @@ export async function createResponses(
     "X-Initiator": options.initiator ?? "user",
   };
 
+  const body = JSON.stringify(payload);
+  // Limit the media payload we send upstream, not the raw HTTP ingress.
+  if (media.hasMedia && Buffer.byteLength(body) > MEDIA_JSON_MAX_BYTES) {
+    throw new InvalidModelRequestError(413, "media_too_large", "Media request JSON must not exceed 16 MiB.");
+  }
   const response = await fetchModelUpstream(`${copilotBaseUrl(state)}/responses`, {
     method: "POST",
     headers,
-    body: JSON.stringify(payload),
+    body,
     signal: options.signal,
+    redirect: media.hasMedia ? "error" : undefined,
   });
 
   if (!response.ok) {
     logger.error("Failed to create responses:", response.status);
+    if (media.hasMedia) {
+      await response.body?.cancel().catch(() => {});
+      throw new HTTPError("Copilot rejected a native media request", new Response(
+        "GitHub Copilot rejected the native media request.", { status: response.status }
+      ));
+    }
     throw new HTTPError("Failed to create responses", response);
   }
 
   if (payload.stream) {
-    return parseSSEStreamWithEvent(response);
+    return parseSSEStreamWithEvent(response, media.hasMedia);
   }
 
   return (await response.json()) as ResponsesResult;
@@ -231,7 +249,8 @@ export async function createResponses(
 
 /** Parse SSE stream preserving event type (needed for Responses API) */
 async function* parseSSEStreamWithEvent(
-  response: Response
+  response: Response,
+  stopAtTerminal: boolean
 ): AsyncIterable<{ event: string; data: string }> {
   if (!response.body) {
     throw new Error("Response body is null");
@@ -257,7 +276,10 @@ async function* parseSSEStreamWithEvent(
         break;
       }
 
-      yield { event: value.event || "", data: value.data };
+      const event = value.event || "";
+      yield { event, data: value.data };
+      // Release media streams on a terminal event, even if the provider keeps the socket open.
+      if (stopAtTerminal && ["response.completed", "response.failed", "response.incomplete"].includes(event)) break;
     }
   } finally {
     if (!completed) {

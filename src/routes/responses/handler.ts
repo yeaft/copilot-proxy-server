@@ -10,21 +10,27 @@ import {
   type RequestObservation,
 } from "../../lib/request-observation.js";
 import { createResponses } from "../../services/copilot-completions.js";
-import type {
-  ResponsesPayload,
-  ResponsesResult,
-} from "../../types/responses.js";
 import {
   createDeepseekCompletion,
   isDeepseekModel,
 } from "../../services/deepseek-completions.js";
+import type { ResponsesPayload, ResponsesResult } from "../../types/responses.js";
 
 export async function handleResponses(c: Context, observation: RequestObservation) {
   await checkRateLimit(state);
 
-  const payload = await c.req.json<ResponsesPayload>();
+  let json: unknown;
+  try {
+    json = await c.req.json<unknown>();
+  } catch (error) {
+    if (c.req.raw.signal.aborted) throw error;
+    return c.json({ error: { message: "Expected a valid JSON request body." } }, 400);
+  }
+  if (!json || typeof json !== "object" || !("model" in json) || typeof json.model !== "string" || !json.model) {
+    return c.json({ error: { message: "A Responses model is required." } }, 400);
+  }
+  const payload = json as ResponsesPayload;
   observation.request(payload.model, payload.stream === true);
-  logger.debug("Responses API request:", () => JSON.stringify(payload).slice(-400));
 
   if (isDeepseekModel(payload.model)) {
     // Set first so failures to reach DeepSeek are attributed to it too.
@@ -45,26 +51,20 @@ export async function handleResponses(c: Context, observation: RequestObservatio
     signal: c.req.raw.signal,
   });
 
-  // Non-streaming: response is a ResponsesResult object
   if (isNonStreamingResult(response)) {
     logger.debug("Non-streaming responses result");
     observation.responsesResult(response);
     return c.json(response);
   }
 
-  // Streaming: forward SSE events directly
   logger.debug("Streaming responses result");
   return streamObserved(c, observation, async (stream) => {
     for await (const sse of response) {
       // Track the first output delta, usage from the terminal event, and how the stream ended.
       observation.responsesEvent(sse.event, parseEventData(sse.data));
-
-      await stream.writeSSE({
-        event: sse.event,
-        data: sse.data,
-      });
+      await stream.writeSSE({ event: sse.event, data: sse.data });
     }
-  });
+  }, { sensitive: true });
 }
 
 function isNonStreamingResult(
