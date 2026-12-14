@@ -148,6 +148,28 @@ test("the metrics API validates its window and returns the llm-proxy report shap
   }
 });
 
+test("the metrics API includes GPT-6.3 Astra usage in cost totals and model details", async () => {
+  const cookie = await session();
+  const model = "gpt-6.3-astra";
+  logUsage({
+    ip: "client", model, endpoint: "responses", status: 200, outcome: "ok", stream: false,
+    duration_ms: 100, first_token_ms: null,
+    usage: { input: 3_000, output: 1_000, cacheRead: 1_000, cacheWrite: 1_000, reasoning: 0 },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const to = Date.now() + 1_000;
+  const response = await get(`/dashboard/api/metrics?from=${to - 3_600_000}&to=${to}&model=${model}`, cookie);
+  assert.equal(response.status, 200);
+  const report = await response.json();
+  const cost = report.summary.cost;
+  assert.deepEqual([cost.priced_requests, cost.unpriced_requests, cost.credits, cost.usd], [1, 0, 5.84, 0.0584]);
+  assert.deepEqual(cost.components_usd, { uncached_input: 0.008, output: 0.04, cache_read: 0.0004, cache_write: 0.01 });
+  assert.equal(report.models[0].model, model);
+  assert.deepEqual(report.models[0].cost_rates, { input: 800, output: 4_000, cache_read: 40, cache_write: 1_000 });
+  assert.deepEqual(report.models[0].cost, cost);
+});
+
 test("reports run one at a time on the analytics worker; a concurrent request gets 503", async () => {
   const cookie = await session();
   const to = Date.now() + 1_000;
