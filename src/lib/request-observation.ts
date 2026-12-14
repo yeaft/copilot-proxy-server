@@ -17,7 +17,7 @@ import type { ResponsesResult, ResponsesUsage, ResponseStreamEvent } from "../ty
 /** Model recorded when a request fails before its body names one (llm-proxy's convention). */
 const UNRESOLVED_MODEL = "(unresolved)";
 /** nginx's status for a client that closed the connection before the response completed. */
-const CLIENT_CLOSED_STATUS = 499;
+export const CLIENT_CLOSED_STATUS = 499;
 
 function chatUsage(usage: ChatCompletionUsage): TokenUsage | null {
   // An upstream may send an incomplete usage object; omitted totals are not zero.
@@ -63,7 +63,7 @@ export class RequestObservation {
   private model = UNRESOLVED_MODEL;
   private parsed = false;
   private stream = false;
-  private streaming = false;
+  private bodyDeferred = false;
   private usage: TokenUsage | null = null;
   private firstTokenMs: number | null = null;
   private terminal = false;
@@ -94,8 +94,8 @@ export class RequestObservation {
     return this.parsed;
   }
 
-  get isStreaming(): boolean {
-    return this.streaming;
+  get isBodyDeferred(): boolean {
+    return this.bodyDeferred;
   }
 
   reportUsage(usage: TokenUsage | null | undefined): void {
@@ -127,7 +127,7 @@ export class RequestObservation {
     if (chunk.choices.some((choice) => choice?.finish_reason)) this.terminal = true;
   }
 
-  private firstToken(): void {
+  firstToken(): void {
     // The usage table stores 0 for "not observed", so a measured time is at least 1 ms.
     this.firstTokenMs ??= Math.max(1, Date.now() - this.startedAt);
   }
@@ -183,8 +183,13 @@ export class RequestObservation {
 
   /** The response body is a stream recorded by `endStream`, not when the handler returns. */
   beginStream(): void {
-    this.streaming = true;
-    this.stream = true;
+    this.deferResponseBody(true);
+  }
+
+  /** Defer recording until body delivery without forcing the reporting stream flag. */
+  deferResponseBody(stream = this.stream): void {
+    this.bodyDeferred = true;
+    this.stream = stream;
   }
 
   endStream(threw: boolean): void {
@@ -246,7 +251,7 @@ export async function observeModelRequest(
   const observation = new RequestObservation(getClientIp(c), endpoint);
   try {
     const response = await handle(observation);
-    if (!observation.isStreaming) observation.finish(outcomeForStatus(response.status), response.status);
+    if (!observation.isBodyDeferred) observation.finish(outcomeForStatus(response.status), response.status);
     return response;
   } catch (error) {
     if (c.req.raw.signal?.aborted === true) {

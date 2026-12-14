@@ -10,6 +10,7 @@ import {
   type RequestObservation,
 } from "../../lib/request-observation.js";
 import { createResponses } from "../../services/copilot-completions.js";
+import { observeDeepseekResponse } from "../../lib/deepseek-observation.js";
 import {
   createDeepseekCompletion,
   isDeepseekModel,
@@ -41,9 +42,7 @@ export async function handleResponses(c: Context, observation: RequestObservatio
       { signal: c.req.raw.signal }
     );
 
-    // The body is relayed untouched, so usage is unknown and timing ends at the upstream headers.
-    observation.finish(response.ok ? "ok" : "http_error", response.status);
-    return response;
+    return observeDeepseekResponse(response, "responses", observation, c.req.raw.signal);
   }
 
   const clientHeaders = extractClientHeaders(c);
