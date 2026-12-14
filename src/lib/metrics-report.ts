@@ -1,7 +1,8 @@
 /**
  * Dashboard analytics report, based on llm-proxy's `src/metrics.rs` report.
- * Copilot cost estimates extend the shared shape. The caller supplies rows newest first.
+ * Provider cost estimates extend the shared shape. The caller supplies rows newest first.
  */
+import { DEEPSEEK_RATE_CARD, DeepSeekCostAccumulator, deepSeekCostRates, estimateDeepSeekCost } from "./deepseek-pricing.js";
 import { CREDITS_PER_USD, CostAccumulator, estimateRequestCost, isZeroUsagePlaceholder, modelCostRates, type CostSummary } from "./pricing.js";
 
 const DAY_MS = 86_400_000;
@@ -17,10 +18,9 @@ const BREAKDOWN_LIMIT = 50;
 /** Per-model time series are reported for the busiest models only, to bound the payload. */
 const MODEL_TREND_LIMIT = 8;
 // Usage logs currently store only generation requests, under these labels.
-const GENERATION_ENDPOINTS = new Set([
-  "openai", "anthropic", "responses", "gemini",
-  "deepseek-chat-completions", "deepseek-messages", "deepseek-responses",
-]);
+const COPILOT_ENDPOINTS = new Set(["openai", "anthropic", "responses", "gemini"]);
+const DEEPSEEK_ENDPOINTS = new Set(["deepseek-chat-completions", "deepseek-messages", "deepseek-responses"]);
+type CostProvider = "copilot" | "deepseek";
 
 /** One stored request. Token fields are null when the upstream did not report usage. */
 export interface MetricSample {
@@ -276,6 +276,7 @@ interface Summary extends Point {
   usage: TokenTotals;
   input_cache_rate: CacheRate;
   cost: CostSummary;
+  deepseek_cost: ReturnType<DeepSeekCostAccumulator["finish"]> | null;
 }
 
 type ModelRates = ReturnType<typeof modelCostRates>;
@@ -316,6 +317,7 @@ type WindowSummary = Summary & { input_tpm_peak: InputTpmPeak | null };
 class Accumulator {
   readonly performance = new Performance();
   private cost = new CostAccumulator();
+  private deepSeekCost: DeepSeekCostAccumulator | null = null;
   private usage = Object.fromEntries(
     TOKEN_KEYS.map((key) => [key, { tokens: null, reported: 0 }])
   ) as TokenTotals;
@@ -327,9 +329,10 @@ class Accumulator {
     return this.performance.requests;
   }
 
-  add(item: Observation, usage: Usage, cost: ReturnType<typeof estimateRequestCost> | null): void {
+  add(item: Observation, usage: Usage, cost: ReturnType<typeof estimateRequestCost> | null, deepSeekCost: ReturnType<typeof estimateDeepSeekCost> | null): void {
     this.performance.add(item);
     this.cost.add(cost);
+    if (deepSeekCost !== null) (this.deepSeekCost ??= new DeepSeekCostAccumulator()).add(deepSeekCost);
     for (const key of TOKEN_KEYS) {
       const value = usage[key];
       if (value === null) continue;
@@ -354,6 +357,7 @@ class Accumulator {
         reported: this.cacheReported,
       },
       cost: this.cost.finish(),
+      deepseek_cost: this.deepSeekCost?.finish() ?? null,
     };
   }
 }
@@ -362,9 +366,14 @@ export interface MetricsReport {
   from: number;
   to: number;
   step: number;
-  pricing: { credits_per_usd: number };
+  pricing: { credits_per_usd: number; deepseek_rates: typeof DEEPSEEK_RATE_CARD };
   summary: WindowSummary;
-  models: Array<{ model: string; cost_rates: ModelRates } & WindowSummary>;
+  models: Array<{
+    model: string;
+    cost_providers: CostProvider[];
+    cost_rates: ModelRates;
+    deepseek_cost_rates: ReturnType<typeof deepSeekCostRates>;
+  } & WindowSummary>;
   available_models: Array<string>;
   model_list_truncated: boolean;
   results: Array<Share>;
@@ -395,6 +404,8 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
     summary: Accumulator;
     peak: PeakInput;
     costRates: ModelRates;
+    deepSeekRates: ReturnType<typeof deepSeekCostRates>;
+    costProviders: Set<CostProvider>;
     observations: Array<{ bucket: number } & Observation>;
   }>();
   const results = new Map<string, number>();
@@ -418,18 +429,27 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
     endpoints.set(sample.endpoint, (endpoints.get(sample.endpoint) ?? 0) + 1);
     let group = grouped.get(sample.model);
     if (!group) {
-      group = { summary: new Accumulator(), peak: new PeakInput(), costRates: modelCostRates(sample.model), observations: [] };
+      group = {
+        summary: new Accumulator(), peak: new PeakInput(), observations: [],
+        costRates: modelCostRates(sample.model), deepSeekRates: deepSeekCostRates(sample.model), costProviders: new Set(),
+      };
       grouped.set(sample.model, group);
     }
-    const generationEndpoint = GENERATION_ENDPOINTS.has(sample.endpoint);
-    if (generationEndpoint && !isZeroUsagePlaceholder(usage)) {
+    const provider = DEEPSEEK_ENDPOINTS.has(sample.endpoint) ? "deepseek" : COPILOT_ENDPOINTS.has(sample.endpoint) ? "copilot" : null;
+    if (provider) group.costProviders.add(provider);
+    if (provider && !isZeroUsagePlaceholder(usage)) {
       peak.add(sample.ts, usage.input);
       group.peak.add(sample.ts, usage.input);
     }
-    const cost = generationEndpoint && !item.error && sample.status < 300 ? estimateRequestCost(group.costRates, usage) : null;
-    total.add(item, usage, cost);
-    timeline[bucket].add(item, usage, cost);
-    group.summary.add(item, usage, cost);
+    const success = !item.error && sample.status < 300;
+    const cost = success && provider === "copilot" ? estimateRequestCost(group.costRates, usage) : null;
+    // The stored timestamp is completion time. Use the proxy's request start
+    // for tariff selection without changing report window or bucket semantics.
+    const deepSeekCost = success && provider === "deepseek" ? estimateDeepSeekCost(group.deepSeekRates, usage,
+      Number.isSafeInteger(sample.duration_ms) && sample.duration_ms >= 0 && sample.duration_ms <= sample.ts ? sample.ts - sample.duration_ms : NaN) : null;
+    total.add(item, usage, cost, deepSeekCost);
+    timeline[bucket].add(item, usage, cost, deepSeekCost);
+    group.summary.add(item, usage, cost, deepSeekCost);
     group.observations.push({ bucket, ...item });
   }
 
@@ -441,11 +461,13 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
     from,
     to,
     step,
-    pricing: { credits_per_usd: CREDITS_PER_USD },
+    pricing: { credits_per_usd: CREDITS_PER_USD, deepseek_rates: DEEPSEEK_RATE_CARD },
     summary: { ...total.finish(), input_tpm_peak: peak.finish() },
     models: ranked.slice(0, MODEL_LIMIT).map(([model, group]) => ({
       model,
       cost_rates: group.costRates,
+      deepseek_cost_rates: group.costProviders.has("deepseek") ? group.deepSeekRates : null,
+      cost_providers: [...group.costProviders].sort(),
       input_tpm_peak: group.peak.finish(),
       ...group.summary.finish(),
     })),

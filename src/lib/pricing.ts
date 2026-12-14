@@ -1,6 +1,6 @@
 export const CREDITS_PER_USD = 100;
 
-interface CostRates {
+export interface CostRates {
   input: number;
   output: number;
   cache_read: number;
@@ -43,7 +43,7 @@ export function modelCostRates(model: string): CostRates | null {
   return MODEL_RATES.get(key === "gpt-5.6-sol-fast-(internal-only)" ? "gpt-5.6-sol-fast" : key) ?? null;
 }
 
-interface CostUsage {
+export interface CostUsage {
   input: number | null;
   output: number | null;
   input_cache_read: number | null;
@@ -69,6 +69,15 @@ type Exclusion = "missing_usage_requests" | "unpriced_requests" | "invalid_usage
 type RequestCost = { units: Components<bigint>; tokens: Components<bigint> } | Exclusion;
 
 export function estimateRequestCost(rates: CostRates | null, usage: CostUsage): RequestCost {
+  return priceTokens(rates, usage, charge);
+}
+
+export function priceTokens(
+  rates: CostRates | null,
+  usage: CostUsage,
+  chargeAtRate: (tokens: bigint, rate: number) => bigint,
+  cacheWriteIsMiss = false,
+): RequestCost {
   const { input, output, input_cache_read: read, input_cache_write: write } = usage;
   if (input === null || output === null || read === null || write === null) return "missing_usage_requests";
   if (isZeroUsagePlaceholder(usage)) return "missing_usage_requests";
@@ -78,31 +87,34 @@ export function estimateRequestCost(rates: CostRates | null, usage: CostUsage): 
 
   // Both cache categories are already included in input; reasoning is already included in output.
   const tokens = {
-    uncached_input: BigInt(input - read - write),
+    uncached_input: BigInt(input - read - (cacheWriteIsMiss ? 0 : write)),
     output: BigInt(output),
     cache_read: BigInt(read),
-    cache_write: BigInt(write),
+    cache_write: BigInt(cacheWriteIsMiss ? 0 : write),
   };
   return {
     tokens,
     units: {
-      uncached_input: charge(tokens.uncached_input, rates.input),
-      output: charge(tokens.output, rates.output),
-      cache_read: charge(tokens.cache_read, rates.cache_read),
-      cache_write: charge(tokens.cache_write, rates.cache_write),
+      uncached_input: chargeAtRate(tokens.uncached_input, rates.input),
+      output: chargeAtRate(tokens.output, rates.output),
+      cache_read: chargeAtRate(tokens.cache_read, rates.cache_read),
+      cache_write: chargeAtRate(tokens.cache_write, rates.cache_write),
     },
   };
 }
 
-export interface CostSummary extends Record<Exclusion | "priced_requests", number> {
-  credits: number | null;
-  usd: number | null;
-  components_usd: Components<number> | null;
+interface CostCoverage extends Record<Exclusion | "priced_requests", number> {
   /** Only tokens included in the estimate; cached input is not counted twice. */
   tokens: Components<number> | null;
 }
 
-export class CostAccumulator {
+export interface CostSummary extends CostCoverage {
+  credits: number | null;
+  usd: number | null;
+  components_usd: Components<number> | null;
+}
+
+export class TokenCostAccumulator {
   private components = emptyComponents();
   private tokens = emptyComponents();
   private counts = { priced_requests: 0, missing_usage_requests: 0, unpriced_requests: 0, invalid_usage_requests: 0 };
@@ -120,19 +132,19 @@ export class CostAccumulator {
     }
   }
 
-  finish(): CostSummary {
-    if (!this.counts.priced_requests) return { ...this.counts, credits: null, usd: null, components_usd: null, tokens: null };
+  totals(unitsPerAmount: number): CostCoverage & { units: number | null; amount: number | null; components: Components<number> | null } {
+    if (!this.counts.priced_requests) return { ...this.counts, units: null, amount: null, components: null, tokens: null };
     const { uncached_input, output, cache_read, cache_write } = this.components;
     const units = Number(uncached_input + output + cache_read + cache_write);
     return {
       ...this.counts,
-      credits: units / UNITS_PER_CREDIT,
-      usd: units / UNITS_PER_USD,
-      components_usd: {
-        uncached_input: Number(uncached_input) / UNITS_PER_USD,
-        output: Number(output) / UNITS_PER_USD,
-        cache_read: Number(cache_read) / UNITS_PER_USD,
-        cache_write: Number(cache_write) / UNITS_PER_USD,
+      units,
+      amount: units / unitsPerAmount,
+      components: {
+        uncached_input: Number(uncached_input) / unitsPerAmount,
+        output: Number(output) / unitsPerAmount,
+        cache_read: Number(cache_read) / unitsPerAmount,
+        cache_write: Number(cache_write) / unitsPerAmount,
       },
       tokens: {
         uncached_input: Number(this.tokens.uncached_input),
@@ -141,5 +153,12 @@ export class CostAccumulator {
         cache_write: Number(this.tokens.cache_write),
       },
     };
+  }
+}
+
+export class CostAccumulator extends TokenCostAccumulator {
+  finish(): CostSummary {
+    const { units, amount, components, ...coverage } = this.totals(UNITS_PER_USD);
+    return { ...coverage, credits: units === null ? null : units / UNITS_PER_CREDIT, usd: amount, components_usd: components };
   }
 }

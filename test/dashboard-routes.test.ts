@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Script } from "node:vm";
 import { after, before, test } from "node:test";
 
-import { closeDatabase, initDatabase, logUsage } from "../src/lib/db.js";
+import { closeDatabase, getDb, initDatabase, logUsage } from "../src/lib/db.js";
 import { dashboardAssets } from "../src/routes/dashboard/assets.js";
 
 // Credentials are read when the dashboard module loads, so set them before importing the app.
@@ -84,7 +84,7 @@ test("signed-in users get the llm-proxy style dashboard and its assets", async (
   const html = await page.text();
   assert.match(html, /<title>Copilot Proxy · Analytics<\/title>/);
   assert.match(html, /src="\/dashboard\/app.js"/);
-  for (const id of ["cost-models", "cost-detail", "input-tpm-peak"]) assert.ok(html.includes(`id="${id}"`));
+  for (const id of ["cost-provider", "deepseek-rate-card", "cost-models", "cost-detail", "input-tpm-peak"]) assert.ok(html.includes(`id="${id}"`));
 
   const script = await get("/dashboard/app.js", cookie);
   assert.equal(script.status, 200);
@@ -113,7 +113,8 @@ test("the metrics API validates its window and returns the llm-proxy report shap
   assert.equal(report.summary.errors, 1);
   assert.deepEqual(report.summary.output_tps, { count: 1, p50: 100, overall: 100 });
   assert.deepEqual(report.summary.input_cache_rate, { percent: 60, reported: 1 });
-  assert.deepEqual(report.pricing, { credits_per_usd: 100 });
+  assert.equal(report.pricing.credits_per_usd, 100);
+  assert.equal(report.summary.deepseek_cost, null);
   const peak = report.summary.input_tpm_peak;
   assert.equal(peak.tokens, 1_000);
   assert.equal(peak.minute_start % 60_000, 0);
@@ -168,6 +169,26 @@ test("the metrics API includes GPT-6.3 Astra usage in cost totals and model deta
   assert.equal(report.models[0].model, model);
   assert.deepEqual(report.models[0].cost_rates, { input: 800, output: 4_000, cache_read: 40, cache_write: 1_000 });
   assert.deepEqual(report.models[0].cost, cost);
+});
+
+test("dashboard worker returns both DeepSeek tariffs and a filtered estimate in CNY only", async () => {
+  const cookie = await session();
+  const model = "deepseek-flash";
+  getDb().prepare(`INSERT INTO usage_logs
+    (timestamp, ip, model, endpoint, prompt_tokens, completion_tokens, cached_prompt_tokens, duration_ms)
+    VALUES (?, 'test', ?, 'deepseek-responses', 2000000, 1000000, 1000000, 1000)`)
+    .run("2026-12-14 01:00:01", model); // Starts at 09:00 Beijing.
+  const from = Date.parse("2026-12-14T01:00:00Z");
+  const response = await get(`/dashboard/api/metrics?from=${from}&to=${from + 60_000}&model=${model}`, cookie);
+  assert.equal(response.status, 200);
+  const report = await response.json();
+  assert.equal(report.summary.requests, 1);
+  assert.equal(report.summary.cost.usd, null);
+  assert.equal(report.summary.deepseek_cost.cny, 10.04);
+  assert.deepEqual(report.summary.deepseek_cost.components_cny, { uncached_input: 2, output: 8, cache_read: 0.04, cache_write: 0 });
+  assert.deepEqual(report.models[0].cost_providers, ["deepseek"]);
+  assert.deepEqual(report.models[0].deepseek_cost_rates, report.pricing.deepseek_rates[model]);
+  assert.equal(report.pricing.deepseek_rates["deepseek-v4-pro"].off_peak.output, 13.5);
 });
 
 test("reports run one at a time on the analytics worker; a concurrent request gets 503", async () => {
