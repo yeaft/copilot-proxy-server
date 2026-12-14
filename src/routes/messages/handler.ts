@@ -9,6 +9,7 @@ import {
   type RequestObservation,
 } from "../../lib/request-observation.js";
 import { createChatCompletions } from "../../services/copilot-completions.js";
+import { observeDeepseekResponse } from "../../lib/deepseek-observation.js";
 import {
   createDeepseekCompletion,
   isDeepseekModel,
@@ -102,9 +103,7 @@ async function handleDeepseekCompletion(
     { signal: c.req.raw.signal }
   );
 
-  // The body is relayed untouched, so usage is unknown and timing ends at the upstream headers.
-  observation.finish(response.ok ? "ok" : "http_error", response.status);
-  return response;
+  return observeDeepseekResponse(response, "messages", observation, c.req.raw.signal);
 }
 
 export async function handleCountTokens(c: Context) {

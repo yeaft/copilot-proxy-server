@@ -30,6 +30,7 @@ import type {
 } from "../../types/openai.js";
 import type { ResponsesPayload, ResponsesResult } from "../../types/responses.js";
 import { ASTRA_MODEL, hasCompatibilityMedia } from "../../services/copilot-responses-media.js";
+import { observeDeepseekResponse } from "../../lib/deepseek-observation.js";
 import {
   createDeepseekCompletion,
   isDeepseekModel,
@@ -201,9 +202,7 @@ async function handleDeepseekChatCompletion(
     { signal: c.req.raw.signal }
   );
 
-  // The body is relayed untouched, so usage is unknown and timing ends at the upstream headers.
-  observation.finish(response.ok ? "ok" : "http_error", response.status);
-  return response;
+  return observeDeepseekResponse(response, "chat-completions", observation, c.req.raw.signal);
 }
 
 function isNonStreaming(

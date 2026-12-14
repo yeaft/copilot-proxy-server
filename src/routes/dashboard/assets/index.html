@@ -102,10 +102,17 @@
       </section>
 
       <section id="cost-section" class="section" aria-labelledby="cost-heading">
-        <div class="section-head"><div><h2 id="cost-heading">Estimated cost</h2><p>Current Copilot rates applied to recorded, successful generations, including historical usage. Not an invoice.</p></div><span class="badge" id="cost-exchange">&nbsp;</span></div>
+        <div class="section-head">
+          <div><h2 id="cost-heading">Estimated cost</h2><p>Current rates applied to recorded, successful generations, including historical usage. Not an invoice.</p></div>
+          <div class="section-tools"><div class="segmented" id="cost-provider" role="group" aria-label="Cost provider and currency">
+            <button type="button" data-value="copilot" aria-pressed="true" aria-controls="provider-costs">Copilot · USD</button>
+            <button type="button" data-value="deepseek" aria-pressed="false" aria-controls="provider-costs">DeepSeek · CNY</button>
+          </div></div>
+        </div>
+        <div id="provider-costs">
         <div class="split reverse">
           <article class="panel side-panel cost-card">
-            <h3>Selected range</h3><div class="cost-total" id="cost-total">—</div><p class="panel-note" id="cost-credits">&nbsp;</p>
+            <h3 id="cost-range-heading">Selected range</h3><div class="cost-total" id="cost-total">—</div><p class="panel-note" id="cost-credits">&nbsp;</p>
             <ul id="cost-breakdown" class="token-stats" aria-label="Cost by token type"></ul>
             <p class="panel-note" id="cost-coverage">&nbsp;</p>
           </article>
@@ -136,7 +143,7 @@
               <h4 class="detail-sub" id="cost-detail-table-heading">Cost by token type</h4>
               <div class="detail-table-wrap">
                 <table class="detail-table" aria-labelledby="cost-detail-table-heading">
-                  <thead><tr><th scope="col">Type</th><th scope="col">Tokens</th><th scope="col" title="Credits per million tokens">Rate<small>credits / 1M</small></th><th scope="col">Cost</th><th scope="col" class="share">Share</th></tr></thead>
+                  <thead><tr><th scope="col">Type</th><th scope="col">Tokens</th><th scope="col" id="cost-detail-rate-head">Rate<small id="cost-detail-rate-unit">credits / 1M</small></th><th scope="col">Cost</th><th scope="col" class="share">Share</th></tr></thead>
                   <tbody id="cost-detail-rows"></tbody>
                   <tfoot id="cost-detail-foot"></tfoot>
                 </table>
@@ -147,6 +154,16 @@
               <div class="detail-actions"><button type="button" id="cost-detail-focus" class="secondary"></button><span id="cost-detail-hint" class="panel-note"></span></div>
             </div>
           </article>
+        </div>
+        <details id="deepseek-rate-card" class="panel side-panel rate-card" hidden>
+          <summary>DeepSeek rate card (CNY per million tokens)</summary>
+          <p class="panel-note">Peak: 09:00–12:00 and 14:00–18:00 Beijing time, Monday–Friday, excluding Chinese public holidays. Tariffs use the estimated request start time; the report groups requests by completion time.</p>
+          <div class="detail-table-wrap" tabindex="0" role="region" aria-label="DeepSeek rates table"><table class="detail-table" aria-label="DeepSeek rates in CNY per million tokens">
+            <thead><tr><th scope="col">Model</th><th scope="col">Period</th><th scope="col">Uncached input</th><th scope="col">Cache hit</th><th scope="col">Output</th></tr></thead>
+            <tbody id="deepseek-rate-rows"></tbody>
+          </table></div>
+          <p class="panel-note"><a href="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/">Official DeepSeek pricing</a></p>
+        </details>
         </div>
       </section>
 

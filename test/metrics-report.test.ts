@@ -116,6 +116,39 @@ test("all-zero placeholders remain unknown, but measured zero-rate usage costs z
   assert.equal(result.summary.cost.priced_requests, 1);
 });
 
+test("DeepSeek CNY costs stay separate in totals, completion buckets and model reports; tariff uses start", () => {
+  const split = Date.parse("2026-12-14T01:00:00Z"); // Beijing 09:00.
+  const usage = { input: 2_000_000, output: 1_000_000, input_cache_read: 1_000_000, input_cache_write: 0 };
+  const flash = "deepseek-v4-flash-vision-exp";
+  const pro = "deepseek-v4-pro";
+  const responses = { endpoint: "deepseek-responses" };
+  const result = report({ from: split - 1_000, to: split + 2_000, step: 1_000 }, [
+    sample(split - 10, "gpt-6.3-astra", usage),
+    sample(split - 1, flash, usage), // A prefix alone is not evidence of DeepSeek billing.
+    sample(split + 10, flash, { ...usage, ...responses, duration_ms: 11 }), // Started just before peak.
+    sample(split + 1_010, pro, { ...usage, endpoint: "deepseek-messages", duration_ms: 1_010 }), // Started at peak.
+    sample(split + 1_020, pro, responses), // Historical passthrough row: no usage.
+    sample(split + 1_030, "unknown", { ...usage, endpoint: "deepseek-chat-completions" }),
+    sample(split + 1_040, pro, { ...usage, ...responses, outcome: "stream_error" }),
+    sample(split + 1_050, pro, { ...usage, ...responses, status: 302 }),
+    sample(split + 1_060, pro, { ...usage, ...responses, duration_ms: -1 }),
+  ]);
+  assert.equal(result.summary.cost.usd, 48.4);
+  assert.equal(result.summary.cost.unpriced_requests, 1);
+  assert.deepEqual(result.summary.deepseek_cost, {
+    cny: 41.32, components_cny: { uncached_input: 10, output: 31, cache_read: 0.32, cache_write: 0 },
+    tokens: { uncached_input: 2_000_000, output: 2_000_000, cache_read: 2_000_000, cache_write: 0 },
+    priced_requests: 2, unpriced_requests: 1, missing_usage_requests: 1, invalid_usage_requests: 0, unknown_period_requests: 1,
+  });
+  assert.deepEqual(result.trend.map(({ cost, deepseek_cost }) => [cost.usd, deepseek_cost?.cny ?? null]), [[48.4, null], [null, 5.02], [null, 36.3]]);
+  const byModel = new Map(result.models.map((entry) => [entry.model, entry]));
+  assert.equal(byModel.get(flash)?.deepseek_cost?.cny, 5.02);
+  assert.equal(byModel.get(pro)?.deepseek_cost_rates?.peak.input, 9);
+  assert.deepEqual(byModel.get(pro)?.cost_requests, { copilot: 0, deepseek: 5 });
+  assert.deepEqual(byModel.get(flash)?.cost_requests, { copilot: 1, deepseek: 1 });
+  assert.equal(byModel.get(flash)?.cost.unpriced_requests, 1);
+});
+
 test("peak input uses clock minutes, respects the window and resolves ties to the earliest minute", () => {
   const window = { from: 50_000, to: 159_000, step: 20_000 };
   const samples = [
