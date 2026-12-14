@@ -6,7 +6,8 @@ import { after, before, beforeEach, test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { Hono } from "hono";
 
-import { closeDatabase, getDb, initDatabase } from "../src/lib/db.js";
+import { closeDatabase, getDb, initDatabase, readMetricSamples } from "../src/lib/db.js";
+import { buildMetricsReport } from "../src/lib/metrics-report.js";
 import { state } from "../src/lib/state.js";
 import { completionRoutes } from "../src/routes/chat-completions/route.js";
 import { messageRoutes } from "../src/routes/messages/route.js";
@@ -34,7 +35,7 @@ after(async () => {
   await rm(dataDir, { recursive: true, force: true });
 });
 
-type Row = Record<string, string | number>;
+type Row = Record<string, string | number | null>;
 async function rows(): Promise<Row[]> {
   await setImmediate(); // Preserve the logger's asynchronous write boundary.
   return (getDb().prepare(`SELECT endpoint, model, status, outcome, stream, usage_known, ttfb_ms,
@@ -107,21 +108,21 @@ async function expectForwarded(response: Response, text: string, stream: boolean
 const protocols = [
   [chat, "deepseek-chat-completions", { object: "chat.completion", choices: [{ finish_reason: "stop" }], usage: chatUsage },
     ": keep-alive\r\n\r\n" + chatChunk({ content: "答" }) + chatChunk({}, "stop", chatUsage) + done,
-    [1, 600, 12, 512, 0, 5]],
+    [1, 600, 12, 512, 0, 5], 0.00014624],
   [messages, "deepseek-messages", { type: "message", stop_reason: "end_turn", usage: messageUsage },
     event("message_start", { message: { usage: { ...messageUsage, input_tokens: 7, output_tokens: 0 } } }) +
     event("content_block_delta", { delta: { type: "text_delta", text: "答" } }) +
     event("message_delta", { usage: { ...messageUsage, output_tokens: 10 } }) +
     event("message_delta", { delta: { stop_reason: "end_turn" }, usage: messageUsage }) + event("message_stop"),
-    [1, 3168, 52, 256, 0, 0]],
+    [1, 3168, 52, 256, 0, null], 0.00312512],
   [responses, "deepseek-responses", { object: "response", status: "completed", usage: responsesUsage },
     event("response.created", { response: { status: "in_progress", usage: null } }) +
     event("response.output_text.delta", { delta: "答" }) +
     event("response.completed", { response: { status: "completed", usage: responsesUsage } }),
-    [1, 3475, 54, 512, 0, 0]],
+    [1, 3475, 54, 512, 0, 0], 0.00318924],
 ] as const;
 
-for (const [path, endpoint, json, sse, usage] of protocols) {
+for (const [path, endpoint, json, sse, usage, cny] of protocols) {
   for (const stream of [false, true]) {
     test(`${endpoint} observes ${stream ? "SSE" : "JSON"} completely, exactly once`, async (t) => {
       const text = stream ? "\uFEFF" + sse : "\r\n\n" + JSON.stringify(json) + "\n";
@@ -137,6 +138,15 @@ for (const [path, endpoint, json, sse, usage] of protocols) {
       assert.deepEqual([row.endpoint, row.model, row.status, row.outcome, row.stream], [endpoint, "deepseek-flash", 202, "ok", +stream]);
       assert.equal(Number(row.ttfb_ms) > 0, stream);
       assert.deepEqual(measured(row), usage);
+      // Exercise the same SQLite read and aggregation used by the worker.
+      // Pin the completion calendar so the test is not tied to wall time.
+      getDb().exec("UPDATE usage_logs SET timestamp = '2026-12-14 00:20:00'");
+      const from = Date.parse("2026-12-14T00:20:00Z");
+      const window = { from, to: from + 60_000, step: 60_000 };
+      const report = buildMetricsReport(window, { ...readMetricSamples(window, 10, 10), droppedSinceStart: 0 });
+      assert.equal(report.summary.cost.usd, null);
+      assert.equal(report.summary.deepseek_cost?.cny, cny);
+      if (usage[5] === null) assert.equal(report.summary.output_tps.p50, null);
       assert.equal(upstream.body!.locked, false);
       assert.equal(fetch.mock.callCount(), 1);
       const request = (fetch.mock.calls[0].arguments as unknown as [string, RequestInit])[1];
@@ -262,7 +272,7 @@ test("an unsupported content encoding is not inspected or changed", async (t) =>
   const response = await post(chat, true);
   assert.equal(response.headers.get("content-encoding"), "custom");
   assert.equal(await response.text(), text);
-  assert.deepEqual((await rows()).map((row) => [row.outcome, row.usage_known]), [["incomplete", 0]]);
+  assert.deepEqual((await rows()).map((row) => [row.outcome, row.usage_known]), [["ok", 0]]);
 });
 
 test("HTTP errors retain their status, headers, body and unknown usage", async (t) => {

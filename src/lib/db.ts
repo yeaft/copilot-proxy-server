@@ -32,8 +32,8 @@ export interface TokenUsage {
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  /** Reasoning tokens counted in `output`. */
-  reasoning: number;
+  /** Reasoning tokens counted in `output`; null when the provider doesn't report them. */
+  reasoning: number | null;
 }
 
 export interface UsageRecord {

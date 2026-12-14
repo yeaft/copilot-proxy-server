@@ -56,8 +56,10 @@ function usageFor(protocol: Protocol, value: unknown): TokenUsage | null {
   // The ledger has one usage-known bit, not independent unknowns for input
   // and cache. Never silently price an absent cache split as a cold prompt.
   if (input === undefined || !Number.isSafeInteger(input) || read === undefined || read < 0 || read > input ||
-    output === undefined || !Number.isSafeInteger(input + output) || (reasoning !== undefined && reasoning > output)) return null;
-  return { input, output, cacheRead: read, cacheWrite: write, reasoning: reasoning ?? 0 };
+    output === undefined || !Number.isSafeInteger(input + output)) return null;
+  // Output is already the billable total. No separate reasoning count means
+  // visible generation speed is unknown, not that no reasoning occurred.
+  return { input, output, cacheRead: read, cacheWrite: write, reasoning: reasoning !== undefined && reasoning <= output ? reasoning : null };
 }
 
 function chatChoices(value: JsonObject): JsonObject[] {
@@ -228,8 +230,9 @@ export function observeDeepseekResponse(
       if (finished) return;
       if (chunk.done) {
         const text = json?.text(new TextDecoder());
+        // For an opaque response only transport-level completion is observable.
         const outcome = text !== undefined ? jsonResult(protocol, text, observation)
-          : isSse ? events?.verdict() ?? "incomplete" : "ok";
+          : events ? events.verdict() ?? "incomplete" : "ok";
         finish(outcome);
         reader.releaseLock();
         controller.close();
