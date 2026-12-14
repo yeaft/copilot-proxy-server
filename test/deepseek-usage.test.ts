@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test, type TestContext } from "node:test";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as sleep } from "node:timers/promises";
+import { getRequestListener } from "@hono/node-server";
 import { Hono } from "hono";
 
 import { closeDatabase, getDb, initDatabase, readMetricSamples } from "../src/lib/db.js";
@@ -56,7 +59,7 @@ const chatUsage = {
 const messageUsage = { input_tokens: 2912, cache_creation_input_tokens: 0, cache_read_input_tokens: 256, output_tokens: 52 };
 const responsesUsage = {
   input_tokens: 3475, input_tokens_details: { cached_tokens: 512 }, output_tokens: 54,
-  output_tokens_details: { reasoning_tokens: 0 },
+  output_tokens_details: { reasoning_tokens: 20 },
 };
 const data = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
 const done = "data: [DONE]\n\n";
@@ -119,7 +122,7 @@ const protocols = [
     event("response.created", { response: { status: "in_progress", usage: null } }) +
     event("response.output_text.delta", { delta: "答" }) +
     event("response.completed", { response: { status: "completed", usage: responsesUsage } }),
-    [1, 3475, 54, 512, 0, 0], 0.00318924],
+    [1, 3475, 54, 512, 0, 20], 0.00318924],
 ] as const;
 
 for (const [path, endpoint, json, sse, usage, cny] of protocols) {
@@ -222,6 +225,25 @@ for (const [name, path, stream, text, outcome, known] of [
   });
 }
 
+for (const fragmented of [false, true]) {
+  test(`Messages freezes the terminal usage before a trailing error (${fragmented ? "later chunk" : "same chunk"})`, async (t) => {
+    const text = event("message_delta", { delta: { stop_reason: "end_turn" }, usage: messageUsage }) + event("message_stop") +
+      event("error", { error: { message: "unexpected trailing error" }, usage: { ...messageUsage, output_tokens: 99 } });
+    useUpstream(t, source(text, true, fragmented));
+    await expectForwarded(await post(messages, true), text, true);
+    const [row] = await rows();
+    assert.equal(row.outcome, "ok");
+    assert.deepEqual(measured(row), [1, 3168, 52, 256, 0, null]);
+  });
+}
+
+test("an oversized Responses terminal event is relayed intact but its outcome remains unverified", async (t) => {
+  const text = event("response.completed", { response: { status: "completed", output: "x".repeat(2 * 1024 * 1024), usage: responsesUsage } });
+  useUpstream(t, source(text, true));
+  await expectForwarded(await post(responses, true), text, true);
+  assert.deepEqual((await rows()).map((row) => [row.outcome, row.usage_known]), [["unverified", 0]]);
+});
+
 test("oversized SSE frames and JSON are forwarded intact; only SSE can recover later usage", async (t) => {
   const huge = "x".repeat(2 * 1024 * 1024);
   const sse = `data: ${huge}\n\n` + chatChunk({}, "stop", chatUsage) + done;
@@ -231,6 +253,71 @@ test("oversized SSE frames and JSON are forwarded intact; only SSE can recover l
   await expectForwarded(await post(chat, true), sse, true);
   await expectForwarded(await post(chat, false), json, false);
   assert.deepEqual((await rows()).map((row) => [row.outcome, row.usage_known]), [["ok", 1], ["ok", 0]]);
+});
+
+test("native HTTP preserves 202, headers and SSE while recording usage and a real client disconnect", async () => {
+  const delta = chatChunk({ content: "offline" });
+  const terminal = chatChunk({}, "stop", chatUsage) + done;
+  let calls = 0;
+  let upstreamClosed = false;
+  const upstream = createServer((req, res) => {
+    req.resume();
+    res.writeHead(202, "Accepted upstream", headers(true));
+    if (++calls === 1) res.end(delta + terminal);
+    else {
+      res.once("close", () => { upstreamClosed = true; });
+      res.write(delta);
+    }
+  });
+  const proxy = createServer(getRequestListener(app.fetch));
+  const previousHost = process.env.DEEPSEEK_HOST;
+  const listen = async (server: Server) => {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    return `http://127.0.0.1:${address.port}`;
+  };
+  const close = (server: Server) => new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
+  try {
+    process.env.DEEPSEEK_HOST = await listen(upstream);
+    const url = await listen(proxy);
+    const send = (signal: AbortSignal) => fetch(url + chat, {
+      method: "POST", headers: { "content-type": "application/json" }, signal,
+      body: JSON.stringify({ model: "deepseek-flash", stream: true, messages: [{ role: "user", content: "hi" }] }),
+    });
+    const complete = await send(AbortSignal.timeout(5_000));
+    assert.equal(complete.status, 202);
+    for (const [name, value] of Object.entries(headers(true))) assert.equal(complete.headers.get(name), value);
+    assert.equal(await complete.text(), delta + terminal);
+
+    const abort = new AbortController();
+    const partial = await send(AbortSignal.any([abort.signal, AbortSignal.timeout(5_000)]));
+    const reader = partial.body!.getReader();
+    assert.equal((await reader.read()).done, false);
+    abort.abort();
+    await assert.rejects(reader.read(), { name: "AbortError" });
+    reader.releaseLock();
+
+    const deadline = Date.now() + 5_000;
+    let recorded = await rows();
+    while ((!upstreamClosed || recorded.length < 2) && Date.now() < deadline) {
+      await sleep(10);
+      recorded = await rows();
+    }
+    assert.ok(upstreamClosed, "disconnect should close the held upstream response");
+    assert.equal(calls, 2);
+    assert.deepEqual(recorded.map((row) => [row.status, row.outcome, row.usage_known, row.cached_prompt_tokens]),
+      [[202, "ok", 1, 512], [499, "cancelled", 0, 0]]);
+  } finally {
+    if (previousHost === undefined) delete process.env.DEEPSEEK_HOST;
+    else process.env.DEEPSEEK_HOST = previousHost;
+    await close(proxy);
+    await close(upstream);
+  }
 });
 
 for (const mode of ["body cancel", "signal abort", "read error", "body timeout", "cancel after DONE"] as const) {

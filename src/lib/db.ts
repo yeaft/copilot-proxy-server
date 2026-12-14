@@ -22,6 +22,8 @@ export type RequestOutcome =
   | "stream_error"
   /** The stream ended without a terminal event. */
   | "incomplete"
+  /** The stream ended but an uninspectable frame could have held its verdict. */
+  | "unverified"
   /** The client disconnected before the response completed. */
   | "cancelled";
 

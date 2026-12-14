@@ -96,10 +96,14 @@ function streamInspection(protocol: Protocol, observation: RequestObservation) {
   let chatFinish: RequestOutcome = "ok";
   let messageUsage: TokenUsage | null = null;
   let messageStopReason: unknown;
+  let skippedFrame = false;
 
   const feed = boundedEvents((event, data) => {
+    // Terminal protocol results are immutable, even if the upstream sends
+    // unexpected trailing frames. The relay still forwards every byte.
+    if (verdict !== undefined) return;
     if (protocol === "chat-completions" && event !== "error" && data.trim() === "[DONE]") {
-      verdict ??= chatFinish;
+      verdict = chatFinish;
       return;
     }
     const value = object(parseEventData(data));
@@ -111,7 +115,7 @@ function streamInspection(protocol: Protocol, observation: RequestObservation) {
       verdict = "stream_error";
       return;
     }
-    if (!value || verdict !== undefined) return;
+    if (!value) return;
 
     if (protocol === "chat-completions") {
       const choices = chatChoices(value);
@@ -151,6 +155,8 @@ function streamInspection(protocol: Protocol, observation: RequestObservation) {
       }
     }
   }, () => {
+    if (verdict !== undefined) return;
+    skippedFrame = true;
     // A skipped frame might have been the last message_delta. Don't report
     // an earlier provisional total in its place.
     messageUsage = null;
@@ -159,6 +165,7 @@ function streamInspection(protocol: Protocol, observation: RequestObservation) {
   return {
     feed,
     verdict: () => verdict,
+    atEof: (): RequestOutcome => verdict ?? (skippedFrame ? "unverified" : "incomplete"),
     finish() {
       // An explicit final delta can carry billed usage even if the connection
       // ends before message_stop. It does not make that stream successful.
@@ -232,12 +239,12 @@ export function observeDeepseekResponse(
         const text = json?.text(new TextDecoder());
         // For an opaque response only transport-level completion is observable.
         const outcome = text !== undefined ? jsonResult(protocol, text, observation)
-          : events ? events.verdict() ?? "incomplete" : "ok";
+          : events ? events.atEof() : "ok";
         finish(outcome);
         reader.releaseLock();
         controller.close();
       } else {
-        events?.feed(chunk.value);
+        if (events && events.verdict() === undefined) events.feed(chunk.value);
         json?.append(chunk.value);
         controller.enqueue(chunk.value);
       }
