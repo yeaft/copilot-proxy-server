@@ -673,15 +673,18 @@ function costCoverage(cost) {
   return `${count(cost.priced_requests)} of ${count(completed)} successful generations priced${omitted.length ? ` · ${omitted.join(" · ")}` : ""}.`;
 }
 const COST_VIEWS = {
-  copilot: { name: "Copilot", currency: "USD", cost: "cost", amount: "usd", components: "components_usd", format: dollars, types: COST_TYPES },
-  deepseek: { name: "DeepSeek", currency: "CNY", cost: "deepseek_cost", amount: "cny", components: "components_cny", format: yuan, types: COST_TYPES.slice(0, 3) },
+  copilot: { key: "copilot", name: "Copilot", currency: "USD", cost: "cost", amount: "usd", components: "components_usd", format: dollars, types: COST_TYPES },
+  deepseek: { key: "deepseek", name: "DeepSeek", currency: "CNY", cost: "deepseek_cost", amount: "cny", components: "components_cny", format: yuan, types: COST_TYPES.slice(0, 3) },
 };
+const providerRequests = (entry, key) => entry?.cost_requests?.[key] ?? (key === "copilot" ? entry?.requests ?? 0 : 0);
 function activeCostProvider() {
   if (state.costProvider) return state.costProvider;
   const selected = data.models.find((entry) => entry.model === (state.model || state.costModel));
-  if (selected?.cost_providers?.length === 1) return selected.cost_providers[0];
+  const copilot = providerRequests(selected, "copilot");
+  const deepSeek = providerRequests(selected, "deepseek");
+  if (Boolean(copilot) !== Boolean(deepSeek)) return deepSeek ? "deepseek" : "copilot";
   if (state.model && describe(state.model).id === "deepseek") return "deepseek";
-  if (data.summary.cost?.usd == null && (data.summary.deepseek_cost || data.models.some((entry) => entry.cost_providers?.includes("deepseek")))) return "deepseek";
+  if (data.summary.cost?.usd == null && (data.summary.deepseek_cost || data.models.some((entry) => providerRequests(entry, "deepseek")))) return "deepseek";
   return "copilot";
 }
 const costAmount = (scope, view) => scope[view.cost]?.[view.amount] ?? null;
@@ -707,7 +710,7 @@ function renderCost(view) {
   const cost = data.summary[view.cost];
   text("cost-range-heading", `${view.name} · Selected range`);
   text("cost-total", view.format(amount));
-  text("cost-credits", amount == null ? "No priced usage" : deepSeek ? "Peak and off-peak rates applied" : `${credits(cost.credits)} credits · ${count(conversion)} credits = $1 USD`);
+  text("cost-credits", amount == null ? "No priced usage" : deepSeek ? "Tariff based on Beijing time" : `${credits(cost.credits)} credits · ${count(conversion)} credits = $1 USD`);
   text("cost-coverage", costCoverage(cost));
   const breakdown = $("cost-breakdown");
   breakdown.replaceChildren();
@@ -726,15 +729,16 @@ function renderCost(view) {
 }
 
 /* Spend by model: a ranking that selects the model shown in the detail panel. */
-function costRanking(provider, view) {
+function costRanking(view) {
   const priced = [];
   const rest = [];
+  const byVolume = (a, b) => providerRequests(b, view.key) - providerRequests(a, view.key) || a.model.localeCompare(b.model);
   for (const entry of data.models) {
-    if (!(entry.cost_providers ?? ["copilot"]).includes(provider)) continue;
+    if (!providerRequests(entry, view.key)) continue;
     (costAmount(entry, view) != null ? priced : rest).push(entry);
   }
-  priced.sort((a, b) => costAmount(b, view) - costAmount(a, view) || b.requests - a.requests || a.model.localeCompare(b.model));
-  rest.sort((a, b) => b.requests - a.requests || a.model.localeCompare(b.model));
+  priced.sort((a, b) => costAmount(b, view) - costAmount(a, view) || byVolume(a, b));
+  rest.sort(byVolume);
   return { priced, rest };
 }
 function selectedCostModel(ranking) {
@@ -752,7 +756,7 @@ function unpricedReason(cost, rates) {
 }
 const partial = (cost) => cost?.unpriced_requests > 0 || unusable(cost) > 0 || cost?.unknown_period_requests > 0;
 
-function costRow(entry, rank, selected, total, top, provider, view) {
+function costRow(entry, rank, selected, total, top, view) {
   const item = document.createElement("li");
   const cost = entry[view.cost];
   const amount = costAmount(entry, view);
@@ -780,8 +784,9 @@ function costRow(entry, rank, selected, total, top, provider, view) {
     if (partial(cost)) add(sub, "span", "partial", "low-tag");
     spoken = `${view.format(amount)}${portion == null ? "" : `, ${share(portion)} of spend`}, ${plural(cost.priced_requests, "generation")}${partial(cost) ? ", partial" : ""}`;
   } else {
-    add(sub, "span", plural(entry.requests, "request"));
-    spoken = `${unpricedLabel(cost)}, ${plural(entry.requests, "request")}`;
+    const volume = plural(providerRequests(entry, view.key), "request");
+    add(sub, "span", volume);
+    spoken = `${unpricedLabel(cost)}, ${volume}`;
   }
   // Stacked by token type, scaled to the most expensive model.
   const track = add(button, "span", "", "bar stacked");
@@ -804,12 +809,12 @@ function costRow(entry, rank, selected, total, top, provider, view) {
     else if (!isDeepSeekView(view)) add(value, "span", `${credits(cost.credits)} credits`);
   } else add(value, "span", unpricedLabel(cost), "none");
   button.setAttribute("aria-label", `${rank ? `${rank}. ` : ""}${fullName(entry.model)}: ${spoken}`);
-  button.addEventListener("click", (event) => selectCostModel(entry.model, provider, event.detail === 0));
+  button.addEventListener("click", (event) => selectCostModel(entry.model, view, event.detail === 0));
   return item;
 }
 
-function renderCostModels(provider, view) {
-  const ranking = costRanking(provider, view);
+function renderCostModels(view) {
+  const ranking = costRanking(view);
   const total = costAmount(data.summary, view);
   const selected = selectedCostModel(ranking);
   const list = $("cost-models");
@@ -830,26 +835,25 @@ function renderCostModels(provider, view) {
   }
   if (ranking.priced.length) add(legendNode, "span", `Total ${view.format(total)}`, "scale");
   const top = ranking.priced.length ? costAmount(ranking.priced[0], view) : 0;
-  ranking.priced.forEach((entry, index) => list.append(costRow(entry, index + 1, selected, total, top, provider, view)));
+  ranking.priced.forEach((entry, index) => list.append(costRow(entry, index + 1, selected, total, top, view)));
   if (ranking.rest.length) {
     add(list, "li", "Not included in the total", "cost-group");
-    for (const entry of ranking.rest) list.append(costRow(entry, 0, selected, total, top, provider, view));
+    for (const entry of ranking.rest) list.append(costRow(entry, 0, selected, total, top, view));
   }
   if (!ranking.priced.length && !ranking.rest.length) add(list, "li", `No ${view.name} models in this selection.`, "empty");
   if (refocus) [...list.querySelectorAll("button[data-model]")].find((button) => button.dataset.model === refocus)?.focus();
   renderCostDetail(data.models.find((entry) => entry.model === selected), ranking, view);
 }
 
-function selectCostModel(model, provider, moveFocus) {
+function selectCostModel(model, view, moveFocus) {
   if (state.model) return; // A filtered report has only this model.
-  state.costProvider = provider;
+  state.costProvider = view.key;
   state.costModel = model;
   saveState();
   for (const button of $("cost-models").querySelectorAll("button[data-model]")) {
     button.setAttribute("aria-pressed", String(button.dataset.model === model));
   }
-  const view = COST_VIEWS[provider];
-  renderCostDetail(data.models.find((entry) => entry.model === model), costRanking(provider, view), view);
+  renderCostDetail(data.models.find((entry) => entry.model === model), costRanking(view), view);
   // When the panels stack, bring the detail into view; side by side, it is already visible.
   const detail = $("cost-detail");
   const list = $("cost-models").closest(".panel");
@@ -893,12 +897,14 @@ function renderCostDetail(entry, ranking, view) {
 
   const total = costAmount(data.summary, view);
   const rank = ranking.priced.indexOf(entry) + 1;
+  const requests = providerRequests(entry, view.key);
+  const sharedMetrics = requests !== entry.requests;
   const stats = [
     state.model ? ["Share of spend", "—", "Filtered to this model"]
       : ["Share of spend", priced && total > 0 ? share(amount / total * 100) : "—", rank ? `#${rank} of ${count(ranking.priced.length)} priced models` : "Not ranked"],
-    ["Priced generations", count(cost?.priced_requests ?? 0), `of ${plural(entry.requests, "request")}`],
+    ["Priced generations", count(cost?.priced_requests ?? 0), `of ${plural(requests, "request")}`],
     ["Avg per generation", priced ? view.format(amount / cost.priced_requests) : "—", priced && !deepSeek ? `${credits(cost.credits / cost.priced_requests)} credits` : ""],
-    ["Input cache hit", percent(entry.input_cache_rate.percent), "Token-weighted"],
+    ["Input cache hit", percent(entry.input_cache_rate.percent), sharedMetrics ? "All model requests · token-weighted" : "Token-weighted"],
   ];
   const statList = $("cost-detail-stats");
   statList.replaceChildren();
@@ -913,6 +919,7 @@ function renderCostDetail(entry, ranking, view) {
   add(peakStat, "dt", "Peak input TPM");
   const peakValue = add(peakStat, "dd", peak ? `${count(peak.tokens)} tokens/min` : "—");
   if (peak) appendPeakMinute(add(peakValue, "small", ""), peak);
+  if (sharedMetrics) add(peakValue, "small", "All model requests");
 
   // Each row shows the rate applied to the recorded, priced tokens.
   const rows = $("cost-detail-rows");
@@ -954,6 +961,7 @@ function renderCostDetail(entry, ranking, view) {
   text("cost-detail-coverage", costCoverage(cost));
 
   const perf = $("cost-detail-perf");
+  text("cost-detail-perf-heading", sharedMetrics ? "Performance · all model requests" : "Performance");
   perf.replaceChildren();
   for (const [label, value] of [["Success", percent(successRate(entry))], ["Latency P50", duration(entry.completed_latency_ms.p50)],
     ["First token P50", duration(entry.ttft_ms.p50)], ["Speed P50", speed(entry.output_tps.p50)]]) {
@@ -964,7 +972,7 @@ function renderCostDetail(entry, ranking, view) {
 
   const focus = $("cost-detail-focus");
   focus.textContent = state.model ? "Show all models" : "Focus dashboard on this model";
-  focus.onclick = state.model ? clearModel : () => focusModel(entry.model, false);
+  focus.onclick = state.model ? clearModel : () => focusModel(entry.model, false, view.key);
   text("cost-detail-hint", state.model ? "" : "Filters every chart, including cost over time.");
 }
 
@@ -1130,7 +1138,7 @@ function renderCostArea() {
   $("deepseek-rate-card").hidden = provider !== "deepseek";
   if (provider === "deepseek") renderDeepSeekRateCard();
   renderCost(view);
-  renderCostModels(provider, view);
+  renderCostModels(view);
 }
 
 function render(report) {
@@ -1206,9 +1214,9 @@ async function refresh({ quiet = false } = {}) {
     }
   }
 }
-function focusModel(model, scroll = true) {
+function focusModel(model, scroll = true, costProvider = "") {
   state.model = model;
-  state.costProvider = "";
+  state.costProvider = costProvider;
   state.hidden.clear();
   refresh();
   if (scroll && window.scrollY > $("models-section").offsetTop) $("main").scrollIntoView({ behavior: "smooth" });

@@ -175,6 +175,23 @@ for (const [name, usage, cacheRead] of [
   });
 }
 
+test("deferred usage writes keep request completion time and preserve the off-peak estimate across 09:00", async (t) => {
+  let now = Date.parse("2026-12-14T00:59:59.900Z");
+  t.mock.method(Date, "now", () => now);
+  useUpstream(t, source(JSON.stringify({ choices: [{ finish_reason: "stop" }], usage: chatUsage }), false));
+  const response = await post(chat, false);
+  now += 900;
+  await response.arrayBuffer(); // Completion: 09:00:00.800 Beijing.
+  now += 210; // The deferred write must not stamp 09:00:01 (or SQLite's wall clock).
+  assert.equal((await rows()).length, 1);
+  const from = Date.parse("2026-12-14T01:00:00Z");
+  const window = { from, to: from + 2_000, step: 1_000 };
+  const samples = readMetricSamples(window, 10, 10);
+  assert.deepEqual(samples.samples.map(({ ts, duration_ms }) => [ts, duration_ms]), [[from, 900]]);
+  const report = buildMetricsReport(window, { ...samples, droppedSinceStart: 0 });
+  assert.deepEqual(report.trend.map((bucket) => bucket.deepseek_cost?.cny ?? null), [0.00014624, null]);
+});
+
 for (const [name, path, stream, text, outcome, known] of [
   ["Chat finish without DONE", chat, true, chatChunk({}, "stop", chatUsage), "incomplete", 1],
   ["Chat BOM before DONE", chat, true, "\uFEFF" + done, "ok", 0],

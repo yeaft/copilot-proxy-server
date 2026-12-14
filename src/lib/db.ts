@@ -155,10 +155,10 @@ export async function initDatabase(dataDir: string): Promise<void> {
 
   insertStmt = db.prepare(`
     INSERT INTO usage_logs (
-      ip, model, endpoint, prompt_tokens, completion_tokens, total_tokens,
+      timestamp, ip, model, endpoint, prompt_tokens, completion_tokens, total_tokens,
       cached_prompt_tokens, cache_write_prompt_tokens, stream, duration_ms, ttfb_ms,
       usage_known, reasoning_tokens, status, outcome
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   if (!signalsRegistered) {
@@ -179,13 +179,16 @@ export async function initDatabase(dataDir: string): Promise<void> {
 /**
  * Asynchronously log usage record — never blocks the API response.
  */
-export function logUsage(record: UsageRecord): void {
+export function logUsage(record: UsageRecord, completedAt = Date.now()): void {
   if (!db || !insertStmt) return;
   setImmediate(() => {
     if (!db || !insertStmt) return;
     const usage = record.usage;
     try {
       insertStmt.run(
+        // Keep the existing second-resolution SQLite format. The deferred write
+        // can happen on a later second, so don't use the INSERT-time default.
+        sqliteSecond(completedAt),
         record.ip,
         record.model,
         record.endpoint,
@@ -226,9 +229,14 @@ export function getDatabasePath(): string {
   return dbPath;
 }
 
-/** SQLite `datetime('now')` text for the first whole second at or after `ms`. */
+/** Format a UTC instant like SQLite `datetime('now')`, truncating milliseconds. */
+function sqliteSecond(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+}
+
+/** SQLite text for the first whole second at or after `ms`. */
 function secondAtOrAfter(ms: number): string {
-  return new Date(Math.ceil(ms / 1000) * 1000).toISOString().slice(0, 19).replace("T", " ");
+  return sqliteSecond(Math.ceil(ms / 1000) * 1000);
 }
 
 export interface MetricSamples {

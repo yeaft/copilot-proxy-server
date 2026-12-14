@@ -370,7 +370,7 @@ export interface MetricsReport {
   summary: WindowSummary;
   models: Array<{
     model: string;
-    cost_providers: CostProvider[];
+    cost_requests: Record<CostProvider, number>;
     cost_rates: ModelRates;
     deepseek_cost_rates: ReturnType<typeof deepSeekCostRates>;
   } & WindowSummary>;
@@ -405,7 +405,7 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
     peak: PeakInput;
     costRates: ModelRates;
     deepSeekRates: ReturnType<typeof deepSeekCostRates>;
-    costProviders: Set<CostProvider>;
+    costRequests: Record<CostProvider, number>;
     observations: Array<{ bucket: number } & Observation>;
   }>();
   const results = new Map<string, number>();
@@ -431,12 +431,12 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
     if (!group) {
       group = {
         summary: new Accumulator(), peak: new PeakInput(), observations: [],
-        costRates: modelCostRates(sample.model), deepSeekRates: deepSeekCostRates(sample.model), costProviders: new Set(),
+        costRates: modelCostRates(sample.model), deepSeekRates: deepSeekCostRates(sample.model), costRequests: { copilot: 0, deepseek: 0 },
       };
       grouped.set(sample.model, group);
     }
     const provider = DEEPSEEK_ENDPOINTS.has(sample.endpoint) ? "deepseek" : COPILOT_ENDPOINTS.has(sample.endpoint) ? "copilot" : null;
-    if (provider) group.costProviders.add(provider);
+    if (provider) group.costRequests[provider]++;
     if (provider && !isZeroUsagePlaceholder(usage)) {
       peak.add(sample.ts, usage.input);
       group.peak.add(sample.ts, usage.input);
@@ -466,8 +466,8 @@ export function buildMetricsReport(window: MetricsWindow, input: ReportInput): M
     models: ranked.slice(0, MODEL_LIMIT).map(([model, group]) => ({
       model,
       cost_rates: group.costRates,
-      deepseek_cost_rates: group.costProviders.has("deepseek") ? group.deepSeekRates : null,
-      cost_providers: [...group.costProviders].sort(),
+      deepseek_cost_rates: group.costRequests.deepseek ? group.deepSeekRates : null,
+      cost_requests: group.costRequests,
       input_tpm_peak: group.peak.finish(),
       ...group.summary.finish(),
     })),

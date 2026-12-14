@@ -222,7 +222,7 @@ export class RequestObservation {
       duration_ms: endedAt - this.startedAt,
       first_token_ms: this.stream ? this.firstTokenMs : null,
       usage: this.usage,
-    });
+    }, endedAt);
   }
 }
 

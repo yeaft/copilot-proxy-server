@@ -186,7 +186,7 @@ test("dashboard worker returns both DeepSeek tariffs and a filtered estimate in 
   assert.equal(report.summary.cost.usd, null);
   assert.equal(report.summary.deepseek_cost.cny, 10.04);
   assert.deepEqual(report.summary.deepseek_cost.components_cny, { uncached_input: 2, output: 8, cache_read: 0.04, cache_write: 0 });
-  assert.deepEqual(report.models[0].cost_providers, ["deepseek"]);
+  assert.deepEqual(report.models[0].cost_requests, { copilot: 0, deepseek: 1 });
   assert.deepEqual(report.models[0].deepseek_cost_rates, report.pricing.deepseek_rates[model]);
   assert.equal(report.pricing.deepseek_rates["deepseek-v4-pro"].off_peak.output, 13.5);
 });

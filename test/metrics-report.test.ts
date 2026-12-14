@@ -124,7 +124,7 @@ test("DeepSeek CNY costs stay separate in totals, completion buckets and model r
   const responses = { endpoint: "deepseek-responses" };
   const result = report({ from: split - 1_000, to: split + 2_000, step: 1_000 }, [
     sample(split - 10, "gpt-6.3-astra", usage),
-    sample(split - 1, "deepseek-flash", usage), // A prefix alone is not evidence of DeepSeek billing.
+    sample(split - 1, flash, usage), // A prefix alone is not evidence of DeepSeek billing.
     sample(split + 10, flash, { ...usage, ...responses, duration_ms: 11 }), // Started just before peak.
     sample(split + 1_010, pro, { ...usage, endpoint: "deepseek-messages", duration_ms: 1_010 }), // Started at peak.
     sample(split + 1_020, pro, responses), // Historical passthrough row: no usage.
@@ -144,8 +144,9 @@ test("DeepSeek CNY costs stay separate in totals, completion buckets and model r
   const byModel = new Map(result.models.map((entry) => [entry.model, entry]));
   assert.equal(byModel.get(flash)?.deepseek_cost?.cny, 5.02);
   assert.equal(byModel.get(pro)?.deepseek_cost_rates?.peak.input, 9);
-  assert.deepEqual(byModel.get(pro)?.cost_providers, ["deepseek"]);
-  assert.deepEqual(byModel.get("deepseek-flash")?.cost_providers, ["copilot"]);
+  assert.deepEqual(byModel.get(pro)?.cost_requests, { copilot: 0, deepseek: 5 });
+  assert.deepEqual(byModel.get(flash)?.cost_requests, { copilot: 1, deepseek: 1 });
+  assert.equal(byModel.get(flash)?.cost.unpriced_requests, 1);
 });
 
 test("peak input uses clock minutes, respects the window and resolves ties to the earliest minute", () => {
