@@ -27,6 +27,7 @@ for (const [model, input, output, cache_read, cache_write] of [
   ["gpt-6.1-terra", 100, 500, 5, 125],
   ["gpt-6.2-astra", 800, 4_000, 40, 1_000],
   ["gpt-6.2-sol", 200, 1_000, 10, 250],
+  ["gpt-6.3-astra", 800, 4_000, 40, 1_000],
   ["grok-4.6", 200, 600, 50, 0],
   ["grok-4.7", 200, 600, 50, 0],
   ["mai-code-2", 100, 500, 5, 0],
