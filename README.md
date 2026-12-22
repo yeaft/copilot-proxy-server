@@ -149,7 +149,13 @@ Use `wss://your-proxy/v1/responses` (alias `/responses`) with the same `Authoriz
 {"type":"response.create","model":"<model-id>","previous_response_id":"<response.id>","input":"Now reply DONE"}
 ```
 
-One request at a time; no multiplexing, stored conversations or background jobs. Use a separate socket per conversation. Frames are limited to 16 MiB. Close to abort. Timeouts: 5 min idle between turns, 120 s for setup/first event, 15 min between events. On reconnect start with full context, not a stale ID. No automatic replay or HTTP fallback: after a disconnect execution may already have started. Usage is tracked per turn (`responses-ws`), not per connection. Clients must opt in and support the Responses WebSocket protocol.
+By default, there is one request at a time; overlapping turns close the socket (1008). Use a separate socket per conversation, or negotiate named streams below. Stored conversations and background jobs are unsupported. Frames are limited to 16 MiB. Close to abort. Timeouts: 5 min idle between turns, 120 s for setup/first event, 15 min between events. On reconnect start with full context, not a stale ID. No automatic replay or HTTP fallback: after a disconnect execution may already have started. Usage is tracked per turn (`responses-ws`), not per connection.
+
+**Optional multiplexing:** Send `X-Yeaft-Responses-Mux: 1` on the upgrade and only use multiplexing if the `101` response echoes `X-Yeaft-Responses-Mux: 1`. Add a top-level `stream_id` matching `[A-Za-z0-9_-]{1,64}` to every `response.create`. No unnamed/default turns can be mixed in; malformed or unsupported protocol frames close the socket (1008). Every event and in-band error has the proxy-assigned top-level `stream_id`. IDs are case-sensitive and are not forwarded to Copilot.
+
+Each name has its own upstream WebSocket, model and last completed `response.id`. Different names can run concurrently; serialize turns on the same name. An overlapping create on a busy name aborts that lane with a tagged `stream_already_active` error and does not run the duplicate. At most 16 lanes (busy or retained idle) are allowed per downstream connection; further new lanes get a tagged 429 `stream_limit_exceeded`. Send `{"type":"stream.close","stream_id":"<name>"}` to abort and release just that lane at any time (no reply). Closing the downstream socket aborts all lanes.
+
+An upstream transport failure or timeout during a turn is tagged and releases that lane. Upstream closure or 5 min of lane idleness can release an inactive lane silently. Once released, that name has no continuation state: a create with `previous_response_id` fails with tagged `previous_response_not_found`; start a new conversation with full context. Losing the last lane leaves the downstream connection open for another idle period (5 min).
 
 ### GPT-6.3 Astra native input on Copilot Responses
 

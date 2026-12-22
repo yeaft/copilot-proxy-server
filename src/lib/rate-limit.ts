@@ -1,12 +1,9 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { HTTPError } from "./error.js";
 import { logger } from "./logger.js";
 import type { State } from "./state.js";
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-export async function checkRateLimit(state: State): Promise<void> {
+export async function checkRateLimit(state: State, signal?: AbortSignal): Promise<void> {
   if (state.rateLimitSeconds === undefined) return;
 
   const now = Date.now();
@@ -39,6 +36,7 @@ export async function checkRateLimit(state: State): Promise<void> {
   logger.warn(
     `Rate limit reached. Waiting ${waitTimeSeconds} seconds before proceeding...`
   );
-  await sleep(waitTimeMs);
+  await sleep(waitTimeMs, undefined, { signal });
+  signal?.throwIfAborted();
   state.lastRequestTimestamp = now;
 }

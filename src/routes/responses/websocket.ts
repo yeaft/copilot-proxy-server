@@ -9,6 +9,9 @@ import { isDeepseekModel } from "../../services/deepseek-completions.js";
 import type { ResponsesPayload } from "../../types/responses.js";
 
 export type Dial = (url: string, options: WebSocket.ClientOptions) => WebSocket;
+export const responsesMuxHeader = "X-Yeaft-Responses-Mux";
+const streamIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
+const maxLanes = 16;
 const terminal = new Set(["response.completed", "response.incomplete", "response.failed", "response.cancelled", "error"]);
 const idleMs = 5 * 60_000;
 type Frame = Record<string, unknown> & { type: string };
@@ -18,13 +21,20 @@ function parseFrame(data: WebSocket.RawData): Frame | undefined {
   if (value && typeof value === "object" && "type" in value && typeof value.type === "string") return value as Frame;
 }
 
-/** One downstream connection owns one Copilot connection. Never replay a sent request. */
-export function relayResponses(client: WebSocket, ip: string, dial: Dial = (url, options) => new WebSocket(url, options)) {
+/** One lane owns one Copilot connection and its continuation state. Never replay a sent request. */
+function createLane(
+  ip: string,
+  dial: Dial,
+  sendClient: (text: string) => boolean,
+  sendError: (status: number, code: string, streamId?: string) => void,
+  onRelease: (code: number) => void,
+  streamId?: string,
+) {
   let upstream: WebSocket | undefined;
   let modelId: string | undefined;
   let previous: string | undefined;
-  let active: RequestObservation | undefined;
-  let sent = false;
+  type Turn = { observation: RequestObservation; abort: AbortController; sent: boolean };
+  let active: Turn | undefined;
   let closed = false;
   let timer: NodeJS.Timeout;
 
@@ -32,72 +42,76 @@ export function relayResponses(client: WebSocket, ip: string, dial: Dial = (url,
     clearTimeout(timer);
     timer = setTimeout(() => {
       if (active) fail(504, "upstream_timeout");
-      else close(1000);
+      else release();
     }, ms).unref();
   }
 
-  function close(code: number) {
+  function dispose() {
     if (closed) return;
     closed = true;
     clearTimeout(timer);
-    upstream?.terminate();
-    if (client.readyState === WebSocket.OPEN) client.close(code);
-  }
-
-  function disconnected() {
-    if (closed) return;
-    active?.clientClosed();
-    active?.endStream(false);
-    close(1000);
-  }
-
-  function error(status: number, code: string) {
-    if (client.readyState === WebSocket.OPEN) {
-      client.send(JSON.stringify({ type: "error", status, error: { code, message: code.replaceAll("_", " ") } }));
+    if (active) {
+      active.abort.abort();
+      active.observation.clientClosed();
+      active.observation.endStream(false);
+      active = undefined;
     }
+    upstream?.terminate();
+  }
+
+  function release(code = 1000) {
+    if (closed) return;
+    dispose();
+    onRelease(code);
   }
 
   function fail(status = 502, code = "copilot_websocket_failed") {
     if (closed) return;
     if (active) {
-      active.finish(status === 504 ? "timeout" : "upstream_error", status);
-      error(status, code);
+      active.abort.abort();
+      active.observation.finish(status === 504 ? "timeout" : status < 500 ? "rejected" : "upstream_error", status);
+      active = undefined;
+      sendError(status, code, streamId);
     }
-    close(1011);
+    release(1011);
   }
 
   function receive(data: WebSocket.RawData, binary: boolean) {
     if (closed) return;
-    if (client.readyState !== WebSocket.OPEN) return disconnected();
-    if (!active || !sent || binary) return fail();
+    if (!active?.sent || binary) return fail();
     const event = parseFrame(data);
     if (!event) return fail();
-    if (client.bufferedAmount > MEDIA_JSON_MAX_BYTES) return fail(502, "client_too_slow");
     // Copilot can attach internal response headers and account quota to each event.
     delete event.headers;
     delete event.copilot_quota_snapshots;
+    delete event.stream_id;
+    if (streamId !== undefined) event.stream_id = streamId;
     let text: string;
     try { text = JSON.stringify(event); } catch { return fail(); }
-    active.responsesEvent(event.type, event);
-    client.send(text, (err) => { if (err) disconnected(); });
+    const { observation } = active;
+    observation.responsesEvent(event.type, event);
+    if (!sendClient(text)) return;
     if (!terminal.has(event.type)) return arm(UPSTREAM_BODY_TIMEOUT_MS);
     const result = event.response as { id?: unknown } | undefined;
     if (event.type === "response.completed") {
       previous = typeof result?.id === "string" ? result.id : undefined;
     }
-    if (event.type === "response.cancelled") active.finish("cancelled", 200);
-    else active.endStream(false);
+    if (event.type === "response.cancelled") observation.finish("cancelled", 200);
+    else observation.endStream(false);
     active = undefined;
-    sent = false;
     arm(idleMs);
   }
 
-  async function create(frame: Frame, observation: RequestObservation) {
+  async function create(frame: Frame, turn: Turn) {
+    const { observation, abort } = turn;
     const reject = (status: number, code: string) => {
+      if (active !== turn) return;
       observation.finish(status === 429 ? "http_error" : "rejected", status);
       active = undefined;
-      error(status, code);
-      arm(idleMs);
+      // Only retain accepted upstream lanes; invalid first turns must not pin capacity.
+      if (streamId !== undefined && !upstream) release();
+      else arm(idleMs);
+      sendError(status, code, streamId);
     };
     const id = frame.model;
     if (typeof id !== "string" || !id) return reject(400, "model_required");
@@ -115,6 +129,7 @@ export function relayResponses(client: WebSocket, ip: string, dial: Dial = (url,
     }
     const media = validateCopilotResponsesMedia(frame as unknown as ResponsesPayload, model, "ws");
     if ("status" in media) return reject(media.status, media.code);
+    delete frame.stream_id;
     delete frame.stream;
     delete frame.background;
     frame.store = false;
@@ -123,13 +138,13 @@ export function relayResponses(client: WebSocket, ip: string, dial: Dial = (url,
     let text: string;
     try { text = JSON.stringify(frame); } catch { return reject(400, "invalid_request"); }
     if (Buffer.byteLength(text) > MEDIA_JSON_MAX_BYTES) return reject(413, "request_too_large");
-    try { await checkRateLimit(state); } catch { return reject(429, "rate_limit_exceeded"); }
-    if (closed || client.readyState !== WebSocket.OPEN) return disconnected();
+    try { await checkRateLimit(state, abort.signal); } catch { return reject(429, "rate_limit_exceeded"); }
+    if (active !== turn) return;
     const send = () => {
-      if (closed || !upstream || active !== observation) return;
-      sent = true;
+      if (active !== turn || !upstream) return;
+      turn.sent = true;
       arm(UPSTREAM_HEADERS_TIMEOUT_MS);
-      upstream.send(text, (err) => { if (err) fail(); });
+      upstream.send(text, (err) => { if (err && active === turn) fail(); });
     };
     if (upstream) {
       if (upstream.readyState !== WebSocket.OPEN) return fail();
@@ -145,28 +160,112 @@ export function relayResponses(client: WebSocket, ip: string, dial: Dial = (url,
     upstream.once("open", send);
     upstream.on("message", receive);
     upstream.on("error", () => fail());
-    upstream.once("close", () => active ? fail() : close(1000));
+    upstream.once("close", () => active ? fail() : release());
   }
 
   arm(idleMs);
-  client.on("close", disconnected);
-  client.on("error", disconnected);
+  return {
+    get busy() { return active !== undefined; },
+    get upstreamGone() { return upstream !== undefined && upstream.readyState >= WebSocket.CLOSING; },
+    dispose,
+    fail,
+    release,
+    start(frame: Frame) {
+      // An error on a busy tag is terminal to the existing turn; do not start the duplicate.
+      if (active) return fail(400, "stream_already_active");
+      const turn = { observation: new RequestObservation(ip, "responses-ws"), abort: new AbortController(), sent: false };
+      active = turn;
+      arm(UPSTREAM_HEADERS_TIMEOUT_MS);
+      void create(frame, turn).catch(() => { if (active === turn) fail(); });
+    },
+  };
+}
+
+export function relayResponses(client: WebSocket, ip: string, dial: Dial = (url, options) => new WebSocket(url, options), mux = false) {
+  const lanes = new Map<string, ReturnType<typeof createLane>>();
+  let closed = false;
+  let idle: NodeJS.Timeout | undefined;
+
+  function armIdle() {
+    clearTimeout(idle);
+    idle = setTimeout(() => close(1000), idleMs).unref();
+  }
+
+  function close(code: number) {
+    if (closed) return;
+    closed = true;
+    clearTimeout(idle);
+    legacy?.dispose();
+    for (const lane of lanes.values()) lane.dispose();
+    lanes.clear();
+    if (client.readyState === WebSocket.OPEN) client.close(code);
+  }
+
+  function tooSlow() {
+    if (legacy) legacy.fail(502, "client_too_slow");
+    else close(1011);
+  }
+
+  function sendClient(text: string, legacyError = false) {
+    if (closed || client.readyState !== WebSocket.OPEN) {
+      close(1000);
+      return false;
+    }
+    // Backpressure is shared by the downstream transport, not attributable to one lane.
+    if (!legacyError && client.bufferedAmount > MEDIA_JSON_MAX_BYTES) {
+      tooSlow();
+      return false;
+    }
+    client.send(text, (err) => { if (err) close(1011); });
+    return true;
+  }
+
+  function sendError(status: number, code: string, streamId?: string) {
+    sendClient(JSON.stringify({ type: "error", stream_id: streamId, status, error: { code, message: code.replaceAll("_", " ") } }), !mux);
+  }
+
+  const legacy = mux ? undefined : createLane(ip, dial, sendClient, sendError, close);
+  if (mux) armIdle();
+  client.on("close", () => close(1000));
+  client.on("error", () => close(1000));
   client.on("message", (data, binary) => {
     if (closed) return;
-    if (client.bufferedAmount > MEDIA_JSON_MAX_BYTES) return fail(502, "client_too_slow");
-    // Do not mix an error for a second request into the active response stream.
-    if (active) {
-      active.clientClosed();
-      active.endStream(false);
-      return close(1008);
-    }
+    if (client.bufferedAmount > MEDIA_JSON_MAX_BYTES) return tooSlow();
+    if (legacy?.busy) return close(1008); // Do not mix a second request's error into a legacy turn.
     const frame = !binary && parseFrame(data);
-    if (!frame || frame.type !== "response.create") {
-      error(400, "expected_response_create");
+    if (legacy) {
+      if (frame && frame.type === "response.create") return legacy.start(frame);
+      sendError(400, "expected_response_create");
       return close(1008);
     }
-    active = new RequestObservation(ip, "responses-ws");
-    arm(UPSTREAM_HEADERS_TIMEOUT_MS);
-    void create(frame, active).catch(() => fail());
+    // Without a valid tag there is no safe way to address a protocol error in-band.
+    if (!frame || typeof frame.stream_id !== "string" || !streamIdPattern.test(frame.stream_id)) return close(1008);
+    const id = frame.stream_id;
+    let lane = lanes.get(id);
+    if (frame.type === "stream.close") return lane?.release();
+    if (frame.type !== "response.create") return close(1008);
+    if (lane?.upstreamGone && !lane.busy) {
+      lane.release();
+      lane = undefined;
+    }
+    if (!lane) {
+      const reject = (status: number, code: string) => {
+        const observation = new RequestObservation(ip, "responses-ws");
+        observation.identify(frame.model);
+        observation.finish(status === 429 ? "http_error" : "rejected", status);
+        sendError(status, code, id);
+      };
+      if (frame.previous_response_id != null) return reject(400, "previous_response_not_found");
+      if (lanes.size >= maxLanes) return reject(429, "stream_limit_exceeded");
+      clearTimeout(idle);
+      const created = createLane(ip, dial, sendClient, sendError, () => {
+        if (lanes.get(id) !== created) return;
+        lanes.delete(id);
+        if (lanes.size === 0) armIdle();
+      }, id);
+      lanes.set(id, created);
+      lane = created;
+    }
+    lane.start(frame);
   });
 }
