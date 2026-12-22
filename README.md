@@ -136,7 +136,7 @@ For every model request (Copilot and direct DeepSeek), the proxy waits up to 120
 
 Use `wss://your-proxy/v1/responses` (alias `/responses`) with the same `Authorization: Bearer <proxy-key>` or `x-api-key` header as HTTP. Do not put keys in URLs. Use a configured `API_KEY` on shared networks. For direct TLS, set **both** `TLS_CERT_FILE` (PEM chain) and `TLS_KEY_FILE` (PEM key); the same port then serves HTTPS and WSS. Otherwise use a TLS reverse proxy forwarding HTTP/1.1 `Upgrade` and `Connection` headers to the internal HTTP/WS listener. Plain `ws://` is for trusted local links only. Existing POST/SSE clients are not automatically switched.
 
-1. Check `GET /v1/models` for `ws:/responses` in the selected model's `supported_endpoints`. This is a Copilot catalog declaration, not a live connectivity test. Direct DeepSeek is HTTP-only.
+1. Check `GET /v1/models` for `ws:/responses` in the selected model's `supported_endpoints`. This is a Copilot catalog declaration, not a live connectivity test. Direct DeepSeek is HTTP-only. Native Astra audio/video requires the existing HTTP media capability checks as well as WebSocket support.
 2. Upgrade the connection. A `101` confirms only the proxy handshake. The first valid `response.create` opens a dedicated, certificate-verified WSS connection to Copilot `/responses`. For example (a real generation can consume quota):
 
 ```json

@@ -82,7 +82,9 @@ export function relayResponses(client: WebSocket, ip: string, dial: Dial = (url,
     client.send(text, (err) => { if (err) disconnected(); });
     if (!terminal.has(event.type)) return arm(UPSTREAM_BODY_TIMEOUT_MS);
     const result = event.response as { id?: unknown } | undefined;
-    previous = event.type === "response.completed" && typeof result?.id === "string" ? result.id : undefined;
+    if (event.type === "response.completed") {
+      previous = typeof result?.id === "string" ? result.id : undefined;
+    }
     if (event.type === "response.cancelled") active.finish("cancelled", 200);
     else active.endStream(false);
     active = undefined;

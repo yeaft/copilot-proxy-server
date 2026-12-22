@@ -164,3 +164,22 @@ test("a concurrent turn closes both sockets instead of mixing response streams",
   await closed;
   assert.equal(dials.length, 1);
 });
+
+test("only a completed turn advances the connection's continuation ID", options, async (t) => {
+  const { connect, remote, dials } = await setup(t);
+  const events = [completed, { type: "response.incomplete", response: { id: "partial" } },
+    { type: "response.failed", response: { id: "failed" } }, { type: "error" },
+    { type: "response.completed", response: { id: "resp2" } }];
+  remote.on("connection", ws => ws.on("message", () => ws.send(JSON.stringify(events.shift()))));
+  const client = connect();
+  await once(client, "open");
+  assert.deepEqual(await turn(client, create), completed);
+  const next = { ...create, input: "next", previous_response_id: "resp1" };
+  assert.equal((await turn(client, next)).type, "response.incomplete");
+  assert.equal((await turn(client, { ...next, previous_response_id: "partial" })).status, 400);
+  assert.equal((await turn(client, next)).type, "response.failed");
+  assert.equal((await turn(client, next)).type, "error");
+  assert.equal((await turn(client, next)).response.id, "resp2");
+  assert.equal((await turn(client, next)).status, 400);
+  assert.equal(dials.length, 1);
+});
