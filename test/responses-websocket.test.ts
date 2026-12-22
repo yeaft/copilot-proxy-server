@@ -431,3 +431,29 @@ test("mux validates and rate-limits turns and cancels pending rate-limit waits b
   const { ws } = await upstreamTurn();
   assert.equal((await relayEvent(ws, client, completed)).stream_id, "waiting");
 });
+
+for (const mux of [false, true]) {
+  test(`a closing downstream cannot dispatch a queued continuation (mux=${mux})`, options, async t => {
+    const { connect, remote } = await setup(t);
+    const received: unknown[] = [];
+    remote.on("connection", ws => ws.on("message", data => {
+      received.push(JSON.parse(data.toString()));
+      if (received.length === 1) send(ws, completed);
+    }));
+    const client = connect("/responses", mux ? muxAuth : auth);
+    await once(client, "open");
+    const first = mux ? namedCreate("test") : create;
+    assert.equal((await turn(client, first)).response.id, "resp1");
+    const [upstream] = remote.clients;
+    const closed = once(upstream, "close");
+    // Deliver both frames in the same read. ws transitions to CLOSING before
+    // the queued admission resumes, but its close callback has not run yet.
+    const socket = (client as unknown as { _socket: import("node:net").Socket })._socket;
+    socket.cork();
+    send(client, { ...first, input: "next", previous_response_id: "resp1" });
+    client.close();
+    socket.uncork();
+    await closed;
+    assert.equal(received.length, 1);
+  });
+}

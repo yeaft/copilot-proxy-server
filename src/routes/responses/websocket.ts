@@ -23,6 +23,7 @@ function parseFrame(data: WebSocket.RawData): Frame | undefined {
 
 /** One lane owns one Copilot connection and its continuation state. Never replay a sent request. */
 function createLane(
+  client: WebSocket,
   ip: string,
   dial: Dial,
   sendClient: (text: string) => boolean,
@@ -140,8 +141,12 @@ function createLane(
     if (Buffer.byteLength(text) > MEDIA_JSON_MAX_BYTES) return reject(413, "request_too_large");
     try { await checkRateLimit(state, abort.signal); } catch { return reject(429, "rate_limit_exceeded"); }
     if (active !== turn) return;
+    // ws enters CLOSING before the close event. Check after both async gaps
+    // so cancellation during admission or Upgrade cannot start generation.
+    if (client.readyState !== WebSocket.OPEN) return release();
     const send = () => {
       if (active !== turn || !upstream) return;
+      if (client.readyState !== WebSocket.OPEN) return release();
       turn.sent = true;
       arm(UPSTREAM_HEADERS_TIMEOUT_MS);
       upstream.send(text, (err) => { if (err && active === turn) fail(); });
@@ -224,7 +229,7 @@ export function relayResponses(client: WebSocket, ip: string, dial: Dial = (url,
     sendClient(JSON.stringify({ type: "error", stream_id: streamId, status, error: { code, message: code.replaceAll("_", " ") } }), !mux);
   }
 
-  const legacy = mux ? undefined : createLane(ip, dial, sendClient, sendError, close);
+  const legacy = mux ? undefined : createLane(client, ip, dial, sendClient, sendError, close);
   if (mux) armIdle();
   client.on("close", () => close(1000));
   client.on("error", () => close(1000));
@@ -251,14 +256,14 @@ export function relayResponses(client: WebSocket, ip: string, dial: Dial = (url,
     if (!lane) {
       const reject = (status: number, code: string) => {
         const observation = new RequestObservation(ip, "responses-ws");
-        observation.identify(frame.model);
+        observation.identify(state.models?.data.find(entry => entry.id === frame.model)?.id);
         observation.finish(status === 429 ? "http_error" : "rejected", status);
         sendError(status, code, id);
       };
       if (frame.previous_response_id != null) return reject(400, "previous_response_not_found");
       if (lanes.size >= maxLanes) return reject(429, "stream_limit_exceeded");
       clearTimeout(idle);
-      const created = createLane(ip, dial, sendClient, sendError, () => {
+      const created = createLane(client, ip, dial, sendClient, sendError, () => {
         if (lanes.get(id) !== created) return;
         lanes.delete(id);
         if (lanes.size === 0) armIdle();
