@@ -132,6 +132,25 @@ If `API_KEY` is not set, no client authentication is required (suitable for loca
 
 For every model request (Copilot and direct DeepSeek), the proxy waits up to 120 seconds for upstream HTTP response headers. If no headers arrive, it cancels that attempt and returns HTTP `504` with error code `upstream_headers_timeout`. The proxy does not retry; clients decide whether to retry. Once upstream headers arrive, this timeout no longer applies to the response body or SSE stream.
 
+### Responses over WebSocket (Copilot)
+
+Use `wss://your-proxy/v1/responses` (alias `/responses`) with the same `Authorization: Bearer <proxy-key>` or `x-api-key` header as HTTP. Do not put keys in URLs. Use a configured `API_KEY` on shared networks. For direct TLS, set **both** `TLS_CERT_FILE` (PEM chain) and `TLS_KEY_FILE` (PEM key); the same port then serves HTTPS and WSS. Otherwise use a TLS reverse proxy forwarding HTTP/1.1 `Upgrade` and `Connection` headers to the internal HTTP/WS listener. Plain `ws://` is for trusted local links only. Existing POST/SSE clients are not automatically switched.
+
+1. Check `GET /v1/models` for `ws:/responses` in the selected model's `supported_endpoints`. This is a Copilot catalog declaration, not a live connectivity test. Direct DeepSeek is HTTP-only.
+2. Upgrade the connection. A `101` confirms only the proxy handshake. The first valid `response.create` opens a dedicated, certificate-verified WSS connection to Copilot `/responses`. For example (a real generation can consume quota):
+
+```json
+{"type":"response.create","model":"<model-id>","store":false,"input":"Reply OK"}
+```
+
+3. Read JSON events until `response.completed` (or `response.incomplete`, `response.failed`, `response.cancelled`, `error`). Continue on the same connection with the same model, the **last completed** `response.id` and only the new input:
+
+```json
+{"type":"response.create","model":"<model-id>","previous_response_id":"<response.id>","input":"Now reply DONE"}
+```
+
+One request at a time; no multiplexing, stored conversations or background jobs. Use a separate socket per conversation. Frames are limited to 16 MiB. Close to abort. Timeouts: 5 min idle between turns, 120 s for setup/first event, 15 min between events. On reconnect start with full context, not a stale ID. No automatic replay or HTTP fallback: after a disconnect execution may already have started. Usage is tracked per turn (`responses-ws`), not per connection. Clients must opt in and support the Responses WebSocket protocol.
+
 ### GPT-6.3 Astra native input on Copilot Responses
 
 `POST /v1/responses` (also `/responses`) sends `gpt-6.3-astra` to GitHub Copilot's own `/responses` using the exact model ID and normal Copilot authentication. There is no Substrate relay or fallback. The Copilot account must list that model and advertise HTTP `/responses`. Audio and video are gated separately: this adapter requires an explicit `capabilities.supports.audio: true` or `video: true` in the provider catalog. `GET /v1/models` exposes the resulting flags for this model only; absence from the catalog means the proxy cannot enable it.

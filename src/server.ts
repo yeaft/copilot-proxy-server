@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { validApiKey } from "./auth/api-key.js";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger as honoLogger } from "hono/logger";
@@ -61,14 +61,7 @@ app.use("*", async (c, next) => {
     return c.json({ error: `Missing API key. Provide via Authorization: Bearer <key> or ${headers} header.` }, 401);
   }
 
-  // Constant-time comparison to prevent timing attacks
-  if (Buffer.byteLength(providedKey) !== Buffer.byteLength(state.apiKey)) {
-    return c.json({ error: "Invalid API key." }, 403);
-  }
-
-  const a = Buffer.from(providedKey);
-  const b = Buffer.from(state.apiKey);
-  if (!timingSafeEqual(a, b)) {
+  if (!validApiKey(providedKey, state.apiKey)) {
     return c.json({ error: "Invalid API key." }, 403);
   }
 
@@ -99,8 +92,8 @@ app.get("/v1/models", async (c) => {
       created_at: new Date(0).toISOString(),
       owned_by: model.vendor,
       display_name: model.name,
+      supported_endpoints: model.supported_endpoints,
       ...(model.id === ASTRA_MODEL && {
-        supported_endpoints: model.supported_endpoints,
         capabilities: { supports: copilotResponsesMedia(model) },
       }),
     }));

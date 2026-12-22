@@ -87,11 +87,11 @@ export function hasCompatibilityMedia(request: object, content: unknown): boolea
 
 type Validation = { hasMedia: boolean } | { status: 400 | 404 | 413; message: string; code: string };
 
-export function validateCopilotResponsesMedia(payload: ResponsesPayload, model: Model | undefined): Validation {
+export function validateCopilotResponsesMedia(payload: ResponsesPayload, model: Model | undefined, transport: "http" | "ws" = "http"): Validation {
   const request = payload as unknown as Fields;
   if (payload.model === ASTRA_MODEL) {
     if (!model) return { status: 404, code: "model_not_found", message: "GPT-6.3 Astra is not in this GitHub Copilot account's model catalog." };
-    if (!supportsHttpResponses(model)) {
+    if (transport === "http" && !supportsHttpResponses(model)) {
       return { status: 400, code: "unsupported_endpoint", message: "GitHub Copilot does not advertise HTTP Responses for this model." };
     }
   }

@@ -1,4 +1,4 @@
-import { serve } from "@hono/node-server";
+import { createProxyServer } from "./listener.js";
 
 import { loadConfig, ensureDataDir } from "./config.js";
 import { logger } from "./lib/logger.js";
@@ -8,7 +8,6 @@ import { setupGitHubToken } from "./auth/github-token.js";
 import { setupCopilotToken } from "./auth/copilot-token.js";
 import { setupDeepseekToken } from "./auth/deepseek-token.js";
 import { cacheModels } from "./services/copilot-models.js";
-import { app } from "./server.js";
 
 async function main() {
   const config = loadConfig();
@@ -74,22 +73,20 @@ async function main() {
     );
   }
 
-  // Start the server
-  serve({
-    fetch: app.fetch,
-    port: config.port,
-  });
-
-  logger.info(`CopilotProxyServer running on http://localhost:${config.port}`);
-  logger.info("");
+  const server = createProxyServer(process.env.TLS_CERT_FILE, process.env.TLS_KEY_FILE);
+  server.listen(config.port);
+  const secure = !!process.env.TLS_CERT_FILE;
+  const base = `${secure ? "https" : "http"}://localhost:${config.port}`;
+  logger.info(`CopilotProxyServer running on ${base}`);
   logger.info("Endpoints:");
-  logger.info(`  OpenAI:     POST http://localhost:${config.port}/v1/chat/completions`);
-  logger.info(`  Anthropic:  POST http://localhost:${config.port}/v1/messages`);
-  logger.info(`  Gemini:     POST http://localhost:${config.port}/v1/models/{model}:generateContent`);
-  logger.info(`  Gemini SSE: POST http://localhost:${config.port}/v1/models/{model}:streamGenerateContent`);
-  logger.info(`  Models:     GET  http://localhost:${config.port}/v1/models`);
-  logger.info(`  Health:     GET  http://localhost:${config.port}/`);
-  logger.info(`  Dashboard:  GET  http://localhost:${config.port}/dashboard`);
+  logger.info(`  Responses:  ${secure ? "wss" : "ws"}://localhost:${config.port}/v1/responses or POST ${base}/v1/responses`);
+  logger.info(`  OpenAI:     POST ${base}/v1/chat/completions`);
+  logger.info(`  Anthropic:  POST ${base}/v1/messages`);
+  logger.info(`  Gemini:     POST ${base}/v1/models/{model}:generateContent`);
+  logger.info(`  Gemini SSE: POST ${base}/v1/models/{model}:streamGenerateContent`);
+  logger.info(`  Models:     GET  ${base}/v1/models`);
+  logger.info(`  Health:     GET  ${base}/`);
+  logger.info(`  Dashboard:  GET  ${base}/dashboard`);
 }
 
 main().catch((error) => {
