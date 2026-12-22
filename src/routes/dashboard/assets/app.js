@@ -600,7 +600,7 @@ const outcomeLabel = (name) => ({ ok: "Completed", content_filter: "Content filt
   || (name.startsWith("http_") ? `HTTP ${name.slice(5)}` : name || "Unknown");
 // Stored endpoint labels; anything else (older rows) is shown as stored.
 const ENDPOINT_LABELS = {
-  openai: "Chat Completions", anthropic: "Messages", responses: "Responses", gemini: "Gemini",
+  openai: "Chat Completions", anthropic: "Messages", responses: "Responses", "responses-ws": "Responses ? WS", gemini: "Gemini",
   "deepseek-chat-completions": "DeepSeek · Chat Completions", "deepseek-messages": "DeepSeek · Messages", "deepseek-responses": "DeepSeek · Responses",
 };
 const outcomeColor = (name) => OUTCOME_COLORS[name] || (name.startsWith("http_4") ? "#f59e0b" : FAIL);

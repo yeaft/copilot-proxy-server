@@ -18,7 +18,7 @@ const BREAKDOWN_LIMIT = 50;
 /** Per-model time series are reported for the busiest models only, to bound the payload. */
 const MODEL_TREND_LIMIT = 8;
 // Usage logs currently store only generation requests, under these labels.
-const COPILOT_ENDPOINTS = new Set(["openai", "anthropic", "responses", "gemini"]);
+const COPILOT_ENDPOINTS = new Set(["openai", "anthropic", "responses", "responses-ws", "gemini"]);
 const DEEPSEEK_ENDPOINTS = new Set(["deepseek-chat-completions", "deepseek-messages", "deepseek-responses"]);
 type CostProvider = "copilot" | "deepseek";
 
