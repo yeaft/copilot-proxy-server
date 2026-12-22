@@ -1,13 +1,15 @@
 import { readFileSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
-import { STATUS_CODES } from "node:http";
+import { STATUS_CODES, type IncomingMessage } from "node:http";
 import { createAdaptorServer } from "@hono/node-server";
 import { WebSocketServer } from "ws";
 import { validApiKey } from "./auth/api-key.js";
 import { state } from "./lib/state.js";
 import { app } from "./server.js";
 import { MEDIA_JSON_MAX_BYTES } from "./services/copilot-responses-media.js";
-import { relayResponses, type Dial } from "./routes/responses/websocket.js";
+import { relayResponses, responsesMuxHeader, type Dial } from "./routes/responses/websocket.js";
+
+const requestsMux = (req: IncomingMessage) => req.headers[responsesMuxHeader.toLowerCase()] === "1";
 
 /** HTTP and WebSocket upgrades share one listener and the same optional API key. */
 export function createProxyServer(certFile?: string, keyFile?: string, dial?: Dial) {
@@ -17,6 +19,9 @@ export function createProxyServer(certFile?: string, keyFile?: string, dial?: Di
         serverOptions: { cert: readFileSync(certFile), key: readFileSync(keyFile) } })
     : createAdaptorServer({ fetch: app.fetch });
   const wss = new WebSocketServer({ noServer: true, maxPayload: MEDIA_JSON_MAX_BYTES, perMessageDeflate: false });
+  wss.on("headers", (headers, req) => {
+    if (requestsMux(req)) headers.push(`${responsesMuxHeader}: 1`);
+  });
   // Upgrades bypass Hono middleware. Never authorize by query string or forward client headers.
   server.on("upgrade", (req, socket, head) => {
     const reject = (status: number) => {
@@ -35,7 +40,7 @@ export function createProxyServer(certFile?: string, keyFile?: string, dial?: Di
     }
     const ip = req.headers["x-forwarded-for"] ?? req.headers["x-real-ip"] ?? socket.remoteAddress;
     wss.handleUpgrade(req, socket, head, (client) => {
-      relayResponses(client, String(ip ?? "unknown").split(",")[0].trim(), dial);
+      relayResponses(client, String(ip ?? "unknown").split(",")[0].trim(), dial, requestsMux(req));
     });
   });
   server.once("close", () => wss.close());
